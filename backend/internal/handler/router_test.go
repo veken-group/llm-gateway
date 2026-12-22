@@ -1,0 +1,242 @@
+package handler
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/closeai/backend/internal/adapter"
+	"github.com/closeai/backend/internal/adapter/mock"
+	"github.com/closeai/backend/internal/config"
+	. "github.com/closeai/backend/internal/domain"
+	"github.com/closeai/backend/internal/service"
+	"github.com/closeai/backend/migrations"
+	"github.com/glebarez/sqlite"
+	"go.uber.org/zap"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeLogs struct{}
+
+func (fakeLogs) Ping(context.Context) error { return nil }
+func (fakeLogs) Read(_ context.Context, op string, _ url.Values, _ http.ResponseWriter) (any, error) {
+	return M{"op": op}, nil
+}
+func TestSQLite(t *testing.T) {
+	d, e := gorm.Open(sqlite.Open(":memory:"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	pool, _ := d.DB()
+	pool.SetMaxOpenConns(1)
+	defer pool.Close()
+	b, _ := migrations.Files.ReadFile("000001_init.sql")
+	sql := strings.NewReplacer("BIGSERIAL", "INTEGER", "TIMESTAMPTZ", "DATETIME", "NOW()", "CURRENT_TIMESTAMP").Replace(string(b))
+	if e = d.Exec("PRAGMA foreign_keys=ON;" + sql).Error; e != nil {
+		t.Fatal(e)
+	}
+	exercise(t, d)
+}
+func TestPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_PG")
+	if dsn == "" {
+		t.Skip("TEST_PG not configured")
+	}
+	d, e := gorm.Open(postgres.Open(dsn))
+	if e != nil {
+		t.Fatal(e)
+	}
+	pool, _ := d.DB()
+	pool.SetMaxOpenConns(1)
+	defer pool.Close()
+	schema := "test_" + strings.ToLower(rand.Text())
+	if e = d.Exec("CREATE SCHEMA " + schema).Error; e != nil {
+		t.Fatal(e)
+	}
+	defer d.Exec("DROP SCHEMA " + schema + " CASCADE")
+	if e = d.Exec("SET search_path=" + schema).Error; e != nil {
+		t.Fatal(e)
+	}
+	for range 2 {
+		if e = migrations.Run(d); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exercise(t, d)
+}
+func exercise(t *testing.T, d *gorm.DB) {
+	for k, v := range map[string]string{"ADMIN_USERNAME": "tester", "ADMIN_PASSWORD": rand.Text(), "MASTER_KEY": fmt.Sprintf("%x", []byte(rand.Text() + rand.Text())[:32]), "JWT_ACCESS_SECRET": rand.Text() + rand.Text(), "JWT_REFRESH_SECRET": rand.Text() + rand.Text(), "DB_DSN": "test", "DEFAULT_NODE_NAME": "test", "DEFAULT_NODE_URL": "http://node"} {
+		t.Setenv("CLOSEAI_"+k, v)
+	}
+	c, e := config.Load()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if id, e := service.Bootstrap(d, c); e != nil || id != 1 {
+		t.Fatal(id, e)
+	}
+	g := new(mock.Gateway)
+	s := &service.Service{DB: d, Box: c.Box, Factory: func(GatewayNode, string) adapter.GatewayAdapter { return g }}
+	r, e := New(s, fakeLogs{}, c, zap.NewNop().Sugar())
+	if e != nil {
+		t.Fatal(e)
+	}
+	token := ""
+	call := func(method, path, body string, status int) M {
+		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var v M
+		if json.Unmarshal(rec.Body.Bytes(), &v) != nil || rec.Code != status {
+			t.Errorf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+			return M{}
+		}
+		if status != 200 {
+			return v["error"].(M)
+		}
+		data, _ := v["data"].(M)
+		return data
+	}
+	if call("GET", "auth/me", "", 401)["reason"] != "auth.access_token_invalid" {
+		t.Fatal("access")
+	}
+	post := func(p, b string) M { return call("POST", p, b, 200) }
+	put := func(p, b string) M { return call("PUT", p, b, 200) }
+	a := post("auth/login", fmt.Sprintf(`{"username":"tester","password":%q}`, c.Password))
+	old := fmt.Sprintf(`{"refreshToken":%q}`, a["refreshToken"])
+	a = post("auth/refresh", old)
+	token = a["accessToken"].(string)
+	if call("POST", "auth/refresh", old, 401)["reason"] != "auth.refresh_token_invalid" {
+		t.Fatal("refresh")
+	}
+	call("GET", "auth/me", "", 200)
+	post("providers", `{"name":"up","displayName":"Up","apiKey":"`+rand.Text()+`"}`)
+	for _, m := range []string{"a", "b", "c"} {
+		post("models", fmt.Sprintf(`{"providerId":1,"modelKey":%q,"displayName":%q}`, m, m))
+	}
+	post("packages", `{"name":"p","code":"p","modelIds":[1,2]}`)
+	post("packages", `{"name":"q","code":"q","modelIds":[3]}`)
+	post("teams", `{"name":"t","code":"t","packageIds":[1]}`)
+	post("teams", `{"name":"u","code":"u","packageIds":[2]}`)
+	post("users", `{"username":"alice","displayName":"Alice","teamId":1}`)
+	key := post("keys", `{"userId":1,"teamId":1,"alias":"test","extraModelIds":[2,3]}`)
+	plain := key["plaintextKey"].(string)
+	if plain == "" {
+		t.Fatal(key)
+	}
+	post("keys", `{"userId":1,"teamId":1,"alias":"other"}`)
+	expect := func(id, want string) {
+		t.Helper()
+		if got := strings.Join(g.Policies[id].Models, ","); got != want {
+			t.Fatalf("key %s got %s want %s", id, got, want)
+		}
+	}
+	expect("1", "up/a,up/b,up/c")
+	expect("2", "up/a,up/b")
+	if post("packages/1/preview-impact", `{"modelIds":[1]}`)["keysRetainingRemovedViaExtra"] != float64(1) {
+		t.Fatal("preview")
+	}
+	put("packages/1/models", `{"modelIds":[1]}`)
+	expect("1", "up/a,up/b,up/c")
+	expect("2", "up/a")
+	post("teams/1/preview-packages", `{"packageIds":[]}`)
+	put("teams/1/packages", `{"packageIds":[]}`)
+	expect("1", "up/b,up/c")
+	expect("2", "")
+	put("keys/1", `{"teamId":2}`)
+	expect("1", "up/b,up/c")
+	put("models/2", `{"isActive":false}`)
+	expect("1", "up/c")
+	put("providers/1", `{"isActive":false}`)
+	expect("1", "")
+	put("providers/1", `{"isActive":true}`)
+	put("models/2", `{"isActive":true}`)
+	expect("1", "up/b,up/c")
+	put("keys/1/extra-models", `{"modelIds":[1]}`)
+	expect("1", "up/a,up/c")
+	post("keys/1/extra-models/2", "")
+	call("DELETE", "keys/1/extra-models/1", "", 200)
+	expect("1", "up/b,up/c")
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() { post("keys/1/sync", "") })
+	}
+	wg.Wait()
+	expect("1", "up/b,up/c")
+	g.Err = errors.New("offline")
+	post("keys/1/sync", "")
+	g.Err = nil
+	d.Exec("UPDATE sync_tasks SET next_retry_at=? WHERE status='retrying'", time.Now().Add(-time.Minute))
+	if e = s.Retry(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	for _, path := range []string{"nodes", "providers", "models", "packages", "teams", "users", "keys", "sync-tasks", "logs", "logs/log", "usage/overview", "usage/timeseries", "usage/breakdown"} {
+		v := call("GET", path, "", 200)
+		if strings.Contains(fmt.Sprint(v), plain) {
+			t.Fatal("secret leaked")
+		}
+	}
+	post("nodes/1/health-check", "")
+	g.Policies["1"] = adapter.Policy{Models: []string{"incorrect"}}
+	post("nodes/1/reconcile", "")
+	expect("1", "up/b,up/c")
+	if d.Dialector.Name() == "postgres" {
+		if e = d.Exec(`CREATE TABLE logs(id text,timestamp timestamptz,provider text,model text,status text,virtual_key_id text,virtual_key_name text,team_name text,stream boolean,latency float8,cost float8,prompt_tokens int,cached_read_tokens int,completion_tokens int,total_tokens int,content_summary text,tool_call_names text,error_details text,input_history text,responses_input_history text,output_message text,responses_output text,tools text,tool_calls text,raw_request text,raw_response text)`).Error; e != nil {
+			t.Fatal(e)
+		}
+		if e = d.Exec(`INSERT INTO logs(id,timestamp,virtual_key_id,status,error_details,prompt_tokens,cached_read_tokens) VALUES('x',now(),'1','error','429',40,10)`).Error; e != nil {
+			t.Fatal(e)
+		}
+		logs := service.Logs{Control: d, Store: d}
+		for _, op := range []string{"logs", "detail/x", "overview", "timeseries", "breakdown", "export"} {
+			v, e := logs.Read(t.Context(), op, url.Values{"keyId": {"1"}}, httptest.NewRecorder())
+			if e != nil {
+				t.Fatal(e)
+			}
+			if op == "overview" && v.(M)["summary"].(M)["rateLimited429Requests"] != int64(1) {
+				t.Fatal(v)
+			}
+		}
+	}
+	post("nodes", `{"name":"backup","baseUrl":"http://backup","adminUsername":"admin","adminPassword":"`+rand.Text()+`"}`)
+	backup := &mock.Gateway{Err: errors.New("offline")}
+	s.Factory = func(n GatewayNode, _ string) adapter.GatewayAdapter {
+		if n.Id == 2 {
+			return backup
+		}
+		return g
+	}
+	if post("keys/1/sync", "")["key"].(M)["syncStatus"] != "partial_failed" {
+		t.Fatal("partial failure")
+	}
+	backup.Err = nil
+	tasks := call("GET", "sync-tasks?status=retrying&nodeId=2", "", 200)["items"].([]any)
+	if len(tasks) != 1 {
+		t.Fatal(tasks)
+	}
+	post(fmt.Sprintf("sync-tasks/%.0f/retry", tasks[0].(M)["id"]), "")
+	if call("GET", "keys/1", "", 200)["syncStatus"] != "synced" {
+		t.Fatal("manual retry")
+	}
+
+	if v := post("keys/1/rotate", "")["plaintextKey"]; v == plain || v == "" {
+		t.Fatal("rotate")
+	}
+	post("keys/1/revoke", "")
+	if _, ok := g.Policies["1"]; ok {
+		t.Fatal("revoke")
+	}
+	post("auth/logout", "")
+	call("POST", "auth/refresh", fmt.Sprintf(`{"refreshToken":%q}`, a["refreshToken"]), 401)
+}

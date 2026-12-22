@@ -1,0 +1,218 @@
+package bifrost
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	. "github.com/closeai/backend/internal/adapter"
+	. "github.com/closeai/backend/internal/domain"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+)
+
+type BifrostAdapter struct{ base, auth string }
+
+func New(n GatewayNode, pass string) GatewayAdapter {
+	a := &BifrostAdapter{base: strings.TrimRight(n.BaseUrl, "/")}
+	if n.AdminUsername != "" && pass != "" {
+		a.auth = "Bearer " + base64.StdEncoding.EncodeToString([]byte(n.AdminUsername+":"+pass))
+	}
+	return a
+}
+
+var client = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+type status int
+
+func (s status) Error() string { return fmt.Sprintf("Bifrost HTTP %d", s) }
+func (a *BifrostAdapter) call(c context.Context, m, path string, in, out any) error {
+	var buf bytes.Buffer
+	if in != nil {
+		if e := json.NewEncoder(&buf).Encode(in); e != nil {
+			return e
+		}
+	}
+	r, e := http.NewRequestWithContext(c, m, a.base+path, &buf)
+	if e != nil {
+		return errors.New("invalid node URL")
+	}
+	if a.auth != "" && path != "/health" {
+		r.Header.Set("Authorization", a.auth)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	res, e := client.Do(r)
+	if e != nil {
+		return errors.New("gateway unavailable")
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return status(res.StatusCode)
+	}
+	if out != nil {
+		if json.NewDecoder(res.Body).Decode(out) != nil {
+			return errors.New("invalid gateway response")
+		}
+	}
+	return nil
+}
+func (a *BifrostAdapter) HealthCheck(c context.Context) (string, error) {
+	var v struct{ Version string }
+	e := a.call(c, "GET", "/health", nil, &v)
+	return v.Version, e
+}
+func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret string) error {
+	path := "/api/providers/" + url.PathEscape(p.Name)
+	network := M{"default_request_timeout_in_seconds": 60, "max_retries": 1, "allow_private_network": p.AllowPrivateNetwork}
+	if p.BaseUrl != "" {
+		network["base_url"] = strings.TrimSuffix(strings.TrimRight(p.BaseUrl, "/"), "/v1")
+	}
+	body := M{"provider": p.Name, "network_config": network}
+	if p.ProviderType == "custom" {
+		body["custom_provider_config"] = M{"base_provider_type": p.BaseProviderType, "is_key_less": false}
+	}
+	e := a.call(c, "POST", "/api/providers", body, nil)
+	if e == status(409) {
+		e = a.call(c, "PUT", path, body, nil)
+	}
+	if e != nil {
+		return e
+	}
+	path += "/keys"
+	var result struct{ Keys []Remote }
+	if e = a.call(c, "GET", path, nil, &result); e != nil {
+		return e
+	}
+	key := M{"name": "primary-key", "value": secret, "models": []string{"*"}, "weight": 1.0, "enabled": true}
+	for _, k := range result.Keys {
+		if k.Name == "primary-key" && k.ID != "" {
+			return a.call(c, "PUT", path+"/"+url.PathEscape(k.ID), key, nil)
+		}
+	}
+	return a.call(c, "POST", path, key, nil)
+}
+
+const teams = "/api/governance/teams"
+const keys = "/api/governance/virtual-keys"
+
+func (a *BifrostAdapter) ListTeams(c context.Context) ([]Remote, error) {
+	var v struct{ Teams []Remote }
+	e := a.call(c, "GET", teams, nil, &v)
+	return v.Teams, e
+}
+func (a *BifrostAdapter) ListVirtualKeys(c context.Context) ([]Remote, error) {
+	var v struct {
+		Keys []Remote `json:"virtual_keys"`
+	}
+	e := a.call(c, "GET", keys, nil, &v)
+	return v.Keys, e
+}
+func limits(b M, budget *float64, d string, t, r *int64) {
+	b["budgets"] = []M{}
+	if budget != nil {
+		b["budgets"] = []M{{"max_limit": *budget, "reset_duration": d}}
+	}
+	b["rate_limit"] = nil
+	if t != nil || r != nil {
+		l := M{}
+		if t != nil {
+			l["token_max_limit"] = *t
+			l["token_reset_duration"] = "1m"
+		}
+		if r != nil {
+			l["request_max_limit"] = *r
+			l["request_reset_duration"] = "1m"
+		}
+		b["rate_limit"] = l
+	}
+}
+func (a *BifrostAdapter) SyncTeam(c context.Context, t Team, id string) (string, error) {
+	b := M{"name": t.Name}
+	limits(b, t.BudgetUsd, t.BudgetResetDuration, t.TpmLimit, t.RpmLimit)
+	update := func(id string) error { return a.call(c, "PUT", teams+"/"+url.PathEscape(id), b, nil) }
+	if id != "" {
+		if e := update(id); e != status(404) {
+			return id, e
+		}
+	}
+	var v struct{ Team Remote }
+	e := a.call(c, "POST", teams, b, &v)
+	if e == status(409) {
+		list, err := a.ListTeams(c)
+		if err != nil {
+			return "", err
+		}
+		for _, x := range list {
+			if x.Name == t.Name {
+				return x.ID, update(x.ID)
+			}
+		}
+	}
+	if e == nil && v.Team.ID == "" {
+		e = errors.New("missing team id")
+	}
+	return v.Team.ID, e
+}
+func body(p Policy) M {
+	k := p.Key
+	groups := map[string][]string{}
+	names := []string{}
+	for _, full := range p.Models {
+		n, m, ok := strings.Cut(full, "/")
+		if !ok {
+			continue
+		}
+		if groups[n] == nil {
+			names = append(names, n)
+		}
+		groups[n] = append(groups[n], m)
+	}
+	sort.Strings(names)
+	configs := []M{}
+	for _, n := range names {
+		configs = append(configs, M{"provider": n, "weight": 1.0, "allowed_models": groups[n], "key_ids": []string{"*"}})
+	}
+	meta := M{"closeai_key_id": fmt.Sprint(k.Id), "closeai_user_id": fmt.Sprint(k.UserId)}
+	b := M{"name": k.Alias, "description": k.Description, "team_id": nil, "allow_all_providers": false, "disable_content_logging": false, "provider_configs": configs, "is_active": k.IsActive, "metadata": meta}
+	if k.TeamId != nil {
+		meta["closeai_team_id"] = fmt.Sprint(*k.TeamId)
+		b["team_id"] = p.TeamID
+	}
+	limits(b, k.BudgetUsd, k.BudgetResetDuration, k.TpmLimit, k.RpmLimit)
+	return b
+}
+func (a *BifrostAdapter) issue(c context.Context, path string, in any) (Remote, error) {
+	var v struct {
+		Key Remote `json:"virtual_key"`
+	}
+	e := a.call(c, "POST", path, in, &v)
+	if e == nil && (v.Key.ID == "" || v.Key.Value == "") {
+		e = errors.New("missing virtual key")
+	}
+	return v.Key, e
+}
+func (a *BifrostAdapter) CreateVirtualKey(c context.Context, p Policy) (Remote, error) {
+	return a.issue(c, keys, body(p))
+}
+func (a *BifrostAdapter) RotateVirtualKey(c context.Context, id string) (Remote, error) {
+	return a.issue(c, keys+"/"+url.PathEscape(id)+"/rotate", nil)
+}
+func (a *BifrostAdapter) UpdateVirtualKey(c context.Context, id string, p Policy) error {
+	e := a.call(c, "PUT", keys+"/"+url.PathEscape(id), body(p), nil)
+	if e == status(404) {
+		return ErrMissing
+	}
+	return e
+}
+func (a *BifrostAdapter) DeleteVirtualKey(c context.Context, id string) error {
+	e := a.call(c, "DELETE", keys+"/"+url.PathEscape(id), nil, nil)
+	if e == status(404) {
+		return nil
+	}
+	return e
+}
