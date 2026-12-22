@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import * as z from 'zod'
+import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
+import type { ResourceCardView } from '#v/types'
+import type { DescriptionItem } from '#v/components/data/DescriptionList.vue'
 import type { ModelDTO, TeamDTO, UserDTO, VirtualKeyDTO } from '~/types/api'
 
 defineOptions({ name: 'CloseAiKeysPage' })
@@ -8,28 +12,40 @@ const route = useRoute()
 const api = useCloseAiApi()
 const toast = useToast()
 
-const activeTab = ref<'keys' | 'users'>('keys')
-const loading = ref(false)
 const keys = ref<VirtualKeyDTO[]>([])
 const users = ref<UserDTO[]>([])
 const teams = ref<TeamDTO[]>([])
 const models = ref<ModelDTO[]>([])
 
-// Filters
-const search = ref('')
-const filterTeamId = ref<number | undefined>(
-  route.query.teamId ? Number(route.query.teamId) : undefined
-)
-const filterSyncStatus = ref<string | undefined>(undefined)
+const statusTab = ref<'all' | 'active' | 'drift' | 'revoked'>('all')
+const quickFacets = ref<Record<string, any>>({
+  ...(route.query.teamId ? { teamId: [Number(route.query.teamId)] } : {}),
+  ...(route.query.userId ? { userId: [Number(route.query.userId)] } : {})
+})
+const quickSearch = ref('')
+const tableRef = useTemplateRef<{ refresh: (reload?: boolean) => Promise<void> }>('tableRef')
+const expandedTabs = ref<Record<number, 'union' | 'nodes'>>({})
 
-// Secret one-time modal
+// Drawers & Modals
+const unionDrawerOpen = ref(false)
+const activeKey = ref<VirtualKeyDTO | null>(null)
+const detailOpen = ref(false)
+const detailRow = ref<VirtualKeyDTO | null>(null)
+
+// One-time secret reveal modal
 const secretModalOpen = ref(false)
 const revealedSecret = ref('')
 const revealedAlias = ref('')
 const revealedReason = ref<'created' | 'rotated'>('created')
 
-// Create / Edit Key Modal
-const keyModalOpen = ref(false)
+// Confirm Rotate / Revoke Modal
+const confirmModalOpen = ref(false)
+const confirmAction = ref<'rotate' | 'revoke'>('rotate')
+const confirmTarget = ref<VirtualKeyDTO | null>(null)
+const confirmingAction = ref(false)
+
+// Create / Edit Key Slideover
+const formOpen = ref(false)
 const editingKey = ref<VirtualKeyDTO | null>(null)
 const savingKey = ref(false)
 const keyForm = reactive({
@@ -45,49 +61,42 @@ const keyForm = reactive({
   isActive: true
 })
 
-// Key Union Permission & Sync Detail Slideover
-const detailDrawerOpen = ref(false)
-const activeKey = ref<VirtualKeyDTO | null>(null)
-const extraDraftIds = ref<number[]>([])
-const savingExtra = ref(false)
-const actionLoadingId = ref<number | null>(null)
-
-// User Modal
-const userModalOpen = ref(false)
-const editingUser = ref<UserDTO | null>(null)
-const savingUser = ref(false)
-const userForm = reactive({
-  username: '',
-  displayName: '',
-  email: '',
-  teamId: null as number | null,
-  isActive: true
-})
-
-const tabItems = computed(() => [
-  { label: text('Virtual Key 管理', 'Virtual Keys'), value: 'keys', icon: 'i-lucide-key-round' },
-  { label: text('人员管理', 'Users'), value: 'users', icon: 'i-lucide-user-round' }
-])
-
-const teamOptions = computed(() => [
-  { label: text('未绑定团队', 'No Team'), value: null },
-  ...teams.value.map(t => ({ label: `${t.name} (${t.code})`, value: t.id }))
-])
-
-const teamFilterOptions = computed(() => [
-  { label: text('全部团队', 'All Teams'), value: undefined },
-  ...teams.value.map(t => ({ label: `${t.name} (${t.code})`, value: t.id }))
-])
-
-const userOptions = computed(() =>
-  users.value.map(u => ({ label: `${u.displayName} (@${u.username})`, value: u.id }))
+const keySchema = computed(() =>
+  z.object({
+    userId: z.number().min(1, text('请选择所属人员', 'Select owner user')),
+    alias: z.string().trim().min(1, text('请输入 Key 别名', 'Key alias is required'))
+  })
 )
 
-const filteredKeys = computed(() => {
-  const q = search.value.trim().toLowerCase()
+async function fetchAll() {
+  const [kRes, uRes, tRes, mRes] = await Promise.all([
+    api.listKeys(),
+    api.listUsers(),
+    api.listTeams(),
+    api.listModels()
+  ])
+  keys.value = kRes.items || []
+  users.value = uRes.items || []
+  teams.value = tRes.items || []
+  models.value = mRes.items || []
+  if (activeKey.value) {
+    const fresh = keys.value.find(k => k.id === activeKey.value?.id)
+    if (fresh) activeKey.value = fresh
+  }
+}
+
+const filteredRows = computed(() => {
+  const q = quickSearch.value.trim().toLowerCase()
+  const teamIds = quickFacets.value.teamId as number[] | undefined
+  const userIds = quickFacets.value.userId as number[] | undefined
+  const syncStates = quickFacets.value.syncStatus as string[] | undefined
   return keys.value.filter((k) => {
-    if (filterTeamId.value && k.teamId !== filterTeamId.value) return false
-    if (filterSyncStatus.value && k.syncStatus !== filterSyncStatus.value) return false
+    if (statusTab.value === 'active' && (!k.isActive || k.revokedAt)) return false
+    if (statusTab.value === 'drift' && (k.syncStatus === 'synced' || k.revokedAt)) return false
+    if (statusTab.value === 'revoked' && !k.revokedAt) return false
+    if (teamIds?.length && (!k.teamId || !teamIds.includes(k.teamId))) return false
+    if (userIds?.length && !userIds.includes(k.userId)) return false
+    if (syncStates?.length && !syncStates.includes(k.syncStatus)) return false
     if (!q) return true
     return (
       k.alias.toLowerCase().includes(q)
@@ -99,22 +108,138 @@ const filteredKeys = computed(() => {
   })
 })
 
+const fields = [
+  makeFieldMeta('alias', 'string'),
+  makeFieldMeta('keyPrefix', 'string'),
+  makeFieldMeta('userDisplayName', 'string'),
+  makeFieldMeta('teamName', 'enum'),
+  makeFieldMeta('budgetUsd', 'number'),
+  makeFieldMeta('syncStatus', 'enum'),
+  makeFieldMeta('isActive', 'boolean'),
+  makeFieldMeta('updatedAt', 'datetime')
+]
+
+const source = createCloseAiLocalSource<VirtualKeyDTO>({
+  resource: 'closeai-keys',
+  rows: filteredRows,
+  fields,
+  onLoad: fetchAll,
+  actions: { create: true, edit: true, delete: false, export: true }
+})
+
+async function reloadTable() {
+  try {
+    await tableRef.value?.refresh(true)
+  } catch (err) {
+    toast.add({ title: extractErrorMessage(err), color: 'error' })
+  }
+}
+
+watch([statusTab, quickFacets, quickSearch], () => {
+  void tableRef.value?.refresh()
+}, { deep: true })
+
+const statusTabs = computed(() => [
+  { value: 'all', label: text('全部', 'All'), count: keys.value.length },
+  { value: 'active', label: text('生效中', 'Active'), count: keys.value.filter(k => k.isActive && !k.revokedAt).length },
+  { value: 'drift', label: text('同步异常', 'Sync Issues'), count: keys.value.filter(k => !k.revokedAt && k.syncStatus !== 'synced').length },
+  { value: 'revoked', label: text('已吊销', 'Revoked'), count: keys.value.filter(k => Boolean(k.revokedAt)).length }
+])
+
+const quickFilterFacets = computed(() => [
+  {
+    key: 'teamId',
+    label: text('团队', 'Team'),
+    icon: 'i-lucide-users',
+    multiple: true,
+    options: teams.value.map(t => ({ label: `${t.name} (${t.code})`, value: t.id }))
+  },
+  {
+    key: 'userId',
+    label: text('人员', 'User'),
+    icon: 'i-lucide-user-round',
+    multiple: true,
+    options: users.value.map(u => ({ label: `${u.displayName} (@${u.username})`, value: u.id }))
+  },
+  {
+    key: 'syncStatus',
+    label: text('同步态', 'Sync'),
+    icon: 'i-lucide-refresh-cw',
+    multiple: true,
+    options: [
+      { label: 'Synced', value: 'synced' },
+      { label: 'Pending', value: 'pending' },
+      { label: 'Partial Failed', value: 'partial_failed' },
+      { label: 'Failed', value: 'failed' }
+    ]
+  }
+])
+
+const filterChoices = computed(() => ({
+  teamName: teams.value.map(t => ({ label: t.name, value: t.name })),
+  syncStatus: [
+    { label: 'Synced', value: 'synced' },
+    { label: 'Pending', value: 'pending' },
+    { label: 'Partial Failed', value: 'partial_failed' },
+    { label: 'Failed', value: 'failed' }
+  ],
+  isActive: [
+    { label: text('启用', 'Active'), value: true },
+    { label: text('禁用', 'Disabled'), value: false }
+  ]
+}))
+
+const columns = computed<TableColumn<VirtualKeyDTO>[]>(() => [
+  { accessorKey: 'alias', header: text('Key 别名 & 前缀', 'Key Alias & Prefix'), size: 220 },
+  { accessorKey: 'userDisplayName', header: text('人员 / 团队', 'Owner / Team'), size: 190 },
+  { accessorKey: 'effectiveModels', header: text('生效并集（继承 + 额外）', 'Effective Union'), size: 250 },
+  { accessorKey: 'budgetUsd', header: text('预算 / 限流', 'Quota / Limits'), size: 180 },
+  { accessorKey: 'syncStatus', header: text('状态 / 同步', 'Status / Sync'), size: 150 }
+])
+
+const cardView = computed<ResourceCardView>(() => ({
+  defaultLayout: 'table',
+  columns: 2,
+  gap: 12,
+  density: 'standard',
+  titleField: 'alias',
+  statusField: 'syncStatus',
+  statusColor: ({ value }) => syncBadgeColor(String(value)),
+  fields: ['keyPrefix', 'userDisplayName', 'teamName', 'budgetUsd']
+}))
+
+const detailItems = computed<DescriptionItem<VirtualKeyDTO>[]>(() => [
+  { key: 'alias', label: text('Key 别名', 'Alias') },
+  { key: 'keyPrefix', label: text('脱敏前缀', 'Masked Prefix') },
+  { key: 'userDisplayName', label: text('所属人员', 'User') },
+  { key: 'teamName', label: text('绑定团队', 'Team'), format: v => String(v || text('无团队', 'No team')) },
+  { key: 'budgetUsd', label: text('预算上限', 'Budget'), format: (v, r) => v != null ? `$${v} / ${r.budgetResetDuration}` : text('不限', 'Unlimited') },
+  { key: 'tpmLimit', label: 'TPM / RPM', format: (_v, r) => `${r.tpmLimit != null ? formatTokens(r.tpmLimit) : '∞'} / ${r.rpmLimit != null ? r.rpmLimit : '∞'}` },
+  { key: 'syncStatus', label: text('同步状态', 'Sync Status') },
+  { key: 'lastSyncedAt', label: text('上次同步', 'Last Synced'), format: v => formatTime(String(v || '')) },
+  { key: 'description', label: text('描述', 'Description'), span: 2 }
+])
+
+const teamOptions = computed(() => [
+  { label: text('未绑定团队', 'No Team'), value: null },
+  ...teams.value.map(t => ({ label: `${t.name} (${t.code})`, value: t.id }))
+])
+
+const userOptions = computed(() =>
+  users.value.map(u => ({ label: `${u.displayName} (@${u.username})`, value: u.id }))
+)
+
 const selectedCreateTeam = computed(() =>
   teams.value.find(t => t.id === keyForm.teamId) || null
 )
 
-// Live preview union in drawer: inherited ∪ extraDraftIds
-const liveDrawerEffective = computed(() => {
-  if (!activeKey.value) return []
-  const inheritedSet = new Set(activeKey.value.inheritedModels.map(m => m.id))
-  const extraSet = new Set(extraDraftIds.value)
-  return models.value
-    .filter(m => m.isActive && (inheritedSet.has(m.id) || extraSet.has(m.id)))
-    .map(m => ({
-      ...m,
-      fromTeam: inheritedSet.has(m.id),
-      fromExtra: extraSet.has(m.id)
-    }))
+watch(() => keyForm.userId, (uid) => {
+  if (!editingKey.value && uid) {
+    const u = users.value.find(x => x.id === uid)
+    if (u && u.teamId != null) {
+      keyForm.teamId = u.teamId
+    }
+  }
 })
 
 function syncBadgeColor(status: string): 'success' | 'warning' | 'error' | 'neutral' {
@@ -130,41 +255,16 @@ function parseOptionalNumber(val: string | number): number | null {
   return Number.isFinite(num) && num >= 0 ? num : null
 }
 
-function toggleId(list: number[], id: number): number[] {
-  return list.includes(id) ? list.filter(x => x !== id) : [...list, id]
+function toggleCreateExtra(id: number) {
+  keyForm.extraModelIds = keyForm.extraModelIds.includes(id)
+    ? keyForm.extraModelIds.filter(x => x !== id)
+    : [...keyForm.extraModelIds, id]
 }
 
-async function loadAll() {
-  loading.value = true
-  try {
-    const [kRes, uRes, tRes, mRes] = await Promise.all([
-      api.listKeys(),
-      api.listUsers(),
-      api.listTeams(),
-      api.listModels()
-    ])
-    keys.value = kRes.items || []
-    users.value = uRes.items || []
-    teams.value = tRes.items || []
-    models.value = mRes.items || []
-    if (activeKey.value) {
-      const refreshed = keys.value.find(k => k.id === activeKey.value?.id)
-      if (refreshed) {
-        activeKey.value = refreshed
-        extraDraftIds.value = refreshed.extraModels.map(m => m.id)
-      }
-    }
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    loading.value = false
-  }
-}
-
-function openCreateKey() {
+function openCreate() {
   if (!users.value.length) {
-    toast.add({ title: text('请先创建人员账号', 'Please create a user first'), color: 'warning' })
-    activeTab.value = 'users'
+    toast.add({ title: text('请先在人员台账中创建人员', 'Please create a user first'), color: 'warning' })
+    void navigateTo('/users')
     return
   }
   editingKey.value = null
@@ -181,10 +281,14 @@ function openCreateKey() {
     extraModelIds: [],
     isActive: true
   })
-  keyModalOpen.value = true
+  formOpen.value = true
 }
 
-function openEditKey(k: VirtualKeyDTO) {
+function openEdit(k: VirtualKeyDTO) {
+  if (k.revokedAt) {
+    toast.add({ title: text('已吊销的 Key 不可编辑', 'Revoked keys cannot be edited'), color: 'warning' })
+    return
+  }
   editingKey.value = k
   Object.assign(keyForm, {
     userId: k.userId,
@@ -198,23 +302,20 @@ function openEditKey(k: VirtualKeyDTO) {
     extraModelIds: k.extraModels.map(m => m.id),
     isActive: k.isActive
   })
-  keyModalOpen.value = true
+  formOpen.value = true
 }
 
-watch(() => keyForm.userId, (uid) => {
-  if (!editingKey.value && uid) {
-    const u = users.value.find(x => x.id === uid)
-    if (u && u.teamId != null) {
-      keyForm.teamId = u.teamId
-    }
-  }
-})
+function openUnionDrawer(k: VirtualKeyDTO) {
+  activeKey.value = k
+  unionDrawerOpen.value = true
+}
+
+function openDetail(k: VirtualKeyDTO) {
+  detailRow.value = k
+  detailOpen.value = true
+}
 
 async function saveKey() {
-  if (!keyForm.alias.trim()) {
-    toast.add({ title: text('请填写 Key 别名', 'Key alias is required'), color: 'warning' })
-    return
-  }
   savingKey.value = true
   try {
     if (editingKey.value) {
@@ -250,8 +351,8 @@ async function saveKey() {
       revealedReason.value = 'created'
       secretModalOpen.value = true
     }
-    keyModalOpen.value = false
-    await loadAll()
+    formOpen.value = false
+    await reloadTable()
   } catch (err) {
     toast.add({ title: extractErrorMessage(err), color: 'error' })
   } finally {
@@ -259,697 +360,583 @@ async function saveKey() {
   }
 }
 
-function openUnionDrawer(k: VirtualKeyDTO) {
-  activeKey.value = k
-  extraDraftIds.value = k.extraModels.map(m => m.id)
-  detailDrawerOpen.value = true
-}
-
-async function saveExtraModels() {
-  if (!activeKey.value) return
-  savingExtra.value = true
-  try {
-    const res = await api.updateKeyExtraModels(activeKey.value.id, extraDraftIds.value)
-    activeKey.value = res.key
-    extraDraftIds.value = res.key.extraModels.map(m => m.id)
-    toast.add({
-      title: text('个人额外模型已更新并同步至 Bifrost', 'Extra models updated & synced'),
-      description: text(
-        `当前生效模型并集共 ${res.key.effectiveModels.length} 个（不影响团队其他成员）`,
-        `${res.key.effectiveModels.length} effective models active (other team members unaffected)`
-      ),
-      color: res.syncSummary.failed > 0 ? 'warning' : 'success'
-    })
-    await loadAll()
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    savingExtra.value = false
-  }
-}
-
 async function handleSyncKey(k: VirtualKeyDTO) {
-  actionLoadingId.value = k.id
   try {
     const res = await api.syncKey(k.id)
     toast.add({
       title: text(`Key ${k.alias} 重同步完成`, `Re-synced ${k.alias}`),
-      description: `${res.syncSummary.succeeded}/${res.syncSummary.total}`,
+      description: `${res.syncSummary.succeeded}/${res.syncSummary.total} ${text('节点成功', 'nodes synced')}`,
       color: res.syncSummary.failed > 0 ? 'warning' : 'success'
     })
-    await loadAll()
+    await reloadTable()
   } catch (err) {
     toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    actionLoadingId.value = null
   }
 }
 
-async function handleRotateKey(k: VirtualKeyDTO) {
-  actionLoadingId.value = k.id
+function askKeyLifecycleAction(k: VirtualKeyDTO, action: 'rotate' | 'revoke') {
+  confirmTarget.value = k
+  confirmAction.value = action
+  confirmModalOpen.value = true
+}
+
+async function executeLifecycleAction() {
+  if (!confirmTarget.value) return
+  confirmingAction.value = true
   try {
-    const res = await api.rotateKey(k.id)
-    revealedSecret.value = res.plaintextKey
-    revealedAlias.value = res.key.alias
-    revealedReason.value = 'rotated'
-    secretModalOpen.value = true
-    await loadAll()
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    actionLoadingId.value = null
-  }
-}
-
-async function handleRevokeKey(k: VirtualKeyDTO) {
-  actionLoadingId.value = k.id
-  try {
-    await api.revokeKey(k.id)
-    toast.add({ title: text(`Key ${k.alias} 已吊销`, `Key ${k.alias} revoked`), color: 'success' })
-    await loadAll()
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    actionLoadingId.value = null
-  }
-}
-
-// Users CRUD
-function openCreateUser() {
-  editingUser.value = null
-  Object.assign(userForm, {
-    username: '',
-    displayName: '',
-    email: '',
-    teamId: null,
-    isActive: true
-  })
-  userModalOpen.value = true
-}
-
-function openEditUser(u: UserDTO) {
-  editingUser.value = u
-  Object.assign(userForm, {
-    username: u.username,
-    displayName: u.displayName,
-    email: u.email,
-    teamId: u.teamId,
-    isActive: u.isActive
-  })
-  userModalOpen.value = true
-}
-
-async function saveUser() {
-  if (!userForm.username.trim() || !userForm.displayName.trim()) {
-    toast.add({ title: text('请填写用户名和姓名', 'Username and display name are required'), color: 'warning' })
-    return
-  }
-  savingUser.value = true
-  try {
-    if (editingUser.value) {
-      await api.updateUser(editingUser.value.id, {
-        displayName: userForm.displayName.trim(),
-        email: userForm.email.trim(),
-        teamId: userForm.teamId,
-        isActive: userForm.isActive
-      })
-      toast.add({ title: text('人员信息已更新', 'User updated'), color: 'success' })
+    if (confirmAction.value === 'rotate') {
+      const res = await api.rotateKey(confirmTarget.value.id)
+      confirmModalOpen.value = false
+      revealedSecret.value = res.plaintextKey
+      revealedAlias.value = res.key.alias
+      revealedReason.value = 'rotated'
+      secretModalOpen.value = true
     } else {
-      await api.createUser({
-        username: userForm.username.trim(),
-        displayName: userForm.displayName.trim(),
-        email: userForm.email.trim(),
-        teamId: userForm.teamId,
-        isActive: userForm.isActive
-      })
-      toast.add({ title: text('人员已创建', 'User created'), color: 'success' })
+      await api.revokeKey(confirmTarget.value.id)
+      confirmModalOpen.value = false
+      toast.add({ title: text(`Key ${confirmTarget.value.alias} 已吊销`, `Key ${confirmTarget.value.alias} revoked`), color: 'success' })
     }
-    userModalOpen.value = false
-    await loadAll()
+    await reloadTable()
   } catch (err) {
     toast.add({ title: extractErrorMessage(err), color: 'error' })
   } finally {
-    savingUser.value = false
+    confirmingAction.value = false
   }
 }
 
-async function handleDeleteUser(u: UserDTO) {
-  try {
-    await api.deleteUser(u.id)
-    toast.add({ title: text('人员已删除', 'User deleted'), color: 'success' })
-    await loadAll()
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  }
+function rowMenuItems(row: VirtualKeyDTO): DropdownMenuItem[][] {
+  return [
+    [
+      {
+        label: text('配置个人额外模型 & 并集', 'Configure Extra & Union'),
+        icon: 'i-lucide-layers',
+        onSelect: () => openUnionDrawer(row)
+      },
+      {
+        label: text('立即重同步至 Bifrost', 'Re-sync to Bifrost'),
+        icon: 'i-lucide-refresh-cw',
+        onSelect: () => {
+          void handleSyncKey(row)
+        }
+      }
+    ],
+    [
+      {
+        label: text('轮换密钥 (Rotate)', 'Rotate secret'),
+        icon: 'i-lucide-rotate-cw',
+        disabled: Boolean(row.revokedAt),
+        onSelect: () => askKeyLifecycleAction(row, 'rotate')
+      },
+      {
+        label: text('吊销密钥 (Revoke)', 'Revoke key'),
+        icon: 'i-lucide-ban',
+        color: 'error',
+        disabled: Boolean(row.revokedAt),
+        onSelect: () => askKeyLifecycleAction(row, 'revoke')
+      }
+    ]
+  ]
 }
 
-onMounted(loadAll)
+function getExpandedTab(id: number): 'union' | 'nodes' {
+  return expandedTabs.value[id] ?? 'union'
+}
+
+function expansionNav(id: number) {
+  const cur = getExpandedTab(id)
+  return [
+    {
+      label: text('并集权限拆解', 'Union Breakdown'),
+      icon: 'i-lucide-layers',
+      active: cur === 'union',
+      onSelect: () => {
+        expandedTabs.value[id] = 'union'
+      }
+    },
+    {
+      label: text('多节点同步绑定', 'Node Bindings'),
+      icon: 'i-lucide-network',
+      active: cur === 'nodes',
+      onSelect: () => {
+        expandedTabs.value[id] = 'nodes'
+      }
+    }
+  ]
+}
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-    <VPageToolbar>
-      <template #leading>
-        <div class="flex items-center gap-3">
-          <UIcon name="i-lucide-key-round" class="size-4 text-primary" />
-          <span class="text-sm font-semibold">{{ text('人员与 Virtual Key 治理', 'Users & Virtual Keys') }}</span>
-          <UTabs v-model="activeTab" :items="tabItems" size="xs" variant="pill" :content="false" />
-        </div>
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-default">
+    <VResourceTable
+      ref="tableRef"
+      :source="source"
+      :columns="columns"
+      :title="text('Virtual Key 治理', 'Virtual Keys')"
+      settings-key="closeai:keys"
+      :card-view="cardView"
+      :search-fields="['alias', 'keyPrefix', 'userDisplayName', 'teamName']"
+      :filter-choices="filterChoices"
+      :row-menu-items="rowMenuItems"
+      :default-page-size="20"
+      expandable
+      fill
+      row-dblclick-action="detail"
+      @create="openCreate"
+      @edit="openEdit"
+      @detail="openDetail"
+    >
+      <template #quick-filters>
+        <VQuickFilterBar
+          v-model:active-tab="statusTab"
+          v-model:filters="quickFacets"
+          v-model:search="quickSearch"
+          :tabs="statusTabs"
+          :facets="quickFilterFacets"
+          searchable
+          :search-placeholder="text('检索别名 / 人员 / 团队 / 前缀...', 'Search alias / user / team / prefix...')"
+        >
+          <template #right>
+            <UButton
+              to="/users"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-user-round"
+              :label="text('人员台账', 'Users')"
+            />
+          </template>
+        </VQuickFilterBar>
       </template>
-      <template #right>
-        <div class="flex items-center gap-2">
-          <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" @click="loadAll" />
-          <UButton
-            v-if="activeTab === 'keys'"
-            size="xs"
-            color="primary"
-            icon="i-lucide-plus"
-            :label="text('签发 Virtual Key', 'Issue Virtual Key')"
-            @click="openCreateKey"
-          />
-          <UButton
-            v-else
-            size="xs"
-            color="primary"
-            icon="i-lucide-user-plus"
-            :label="text('新增人员', 'Add User')"
-            @click="openCreateUser"
-          />
-        </div>
-      </template>
-    </VPageToolbar>
 
-    <VScrollArea class="min-h-0 flex-1" :enable-horizontal="false">
-      <div class="space-y-4 p-4">
-        <!-- Virtual Keys Tab -->
-        <template v-if="activeTab === 'keys'">
-          <div class="flex flex-wrap items-center gap-2">
-            <UInput
-              v-model="search"
-              size="sm"
-              icon="i-lucide-search"
-              :placeholder="text('搜索 Key 别名 / 人员 / 团队 / 前缀...', 'Search alias / user / team / prefix...')"
-              class="w-72"
-            />
-            <USelect v-model="filterTeamId" size="sm" :items="teamFilterOptions" class="w-52" />
-            <USelect
-              v-model="filterSyncStatus"
-              size="sm"
-              :items="[
-                { label: text('全部同步状态', 'All Sync States'), value: undefined },
-                { label: 'Synced', value: 'synced' },
-                { label: 'Pending', value: 'pending' },
-                { label: 'Partial Failed', value: 'partial_failed' },
-                { label: 'Failed', value: 'failed' }
-              ]"
-              class="w-40"
-            />
-            <UBadge color="neutral" variant="soft" class="tabular-nums">
-              {{ filteredKeys.length }} Keys
+      <template #alias-cell="{ row }">
+        <div class="min-w-0" :class="(row.original.revokedAt || !row.original.isActive) && 'opacity-50'">
+          <button
+            type="button"
+            class="block max-w-full cursor-pointer truncate font-semibold text-highlighted hover:text-primary hover:underline"
+            @click.stop="openUnionDrawer(row.original)"
+          >
+            {{ row.original.alias }}
+          </button>
+          <VCopyableText
+            :value="row.original.keyPrefix || '—'"
+            mono
+            class="text-[11px] text-muted"
+          />
+        </div>
+      </template>
+
+      <template #userDisplayName-cell="{ row }">
+        <div class="min-w-0 text-xs" :class="(row.original.revokedAt || !row.original.isActive) && 'opacity-50'">
+          <div class="truncate font-medium text-highlighted">
+            {{ row.original.userDisplayName }}
+            <span class="font-mono font-normal text-muted">@{{ row.original.userName }}</span>
+          </div>
+          <div class="mt-0.5">
+            <UBadge v-if="row.original.teamName" color="info" variant="soft" size="xs">
+              {{ row.original.teamName }}
             </UBadge>
+            <span v-else class="text-[11px] text-dimmed">{{ text('无团队', 'No team') }}</span>
+          </div>
+        </div>
+      </template>
+
+      <template #effectiveModels-cell="{ row }">
+        <button
+          type="button"
+          class="inline-flex cursor-pointer flex-wrap items-center gap-1 rounded-md py-0.5 text-left transition-colors hover:bg-muted/50"
+          @click.stop="openUnionDrawer(row.original)"
+        >
+          <UBadge color="info" variant="subtle" size="xs" class="tabular-nums">
+            {{ text('继承', 'Team') }} {{ row.original.inheritedModels.length }}
+          </UBadge>
+          <UBadge
+            :color="row.original.extraModels.length ? 'warning' : 'neutral'"
+            variant="soft"
+            size="xs"
+            class="tabular-nums"
+          >
+            +{{ row.original.extraModels.length }} {{ text('额外', 'extra') }}
+          </UBadge>
+          <span class="text-[11px] text-dimmed">=</span>
+          <UBadge
+            :color="row.original.effectiveModels.length ? 'success' : 'error'"
+            variant="soft"
+            size="xs"
+            class="tabular-nums"
+          >
+            {{ row.original.effectiveModels.length }} {{ text('生效', 'eff') }}
+          </UBadge>
+        </button>
+      </template>
+
+      <template #budgetUsd-cell="{ row }">
+        <div class="text-xs tabular-nums">
+          <div class="font-medium text-highlighted">
+            {{ row.original.budgetUsd != null ? `$${row.original.budgetUsd} / ${row.original.budgetResetDuration}` : text('预算不限', 'Unlimited') }}
+          </div>
+          <div class="font-mono text-[11px] text-muted">
+            TPM {{ row.original.tpmLimit != null ? formatTokens(row.original.tpmLimit) : '∞' }} · RPM {{ row.original.rpmLimit != null ? row.original.rpmLimit : '∞' }}
+          </div>
+        </div>
+      </template>
+
+      <template #syncStatus-cell="{ row }">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <VTableCellBadge
+            :color="row.original.revokedAt ? 'error' : row.original.isActive ? 'success' : 'neutral'"
+            variant="subtle"
+            :label="row.original.revokedAt ? text('已吊销', 'Revoked') : row.original.isActive ? text('启用', 'Active') : text('禁用', 'Off')"
+          />
+          <VTableCellBadge
+            :color="syncBadgeColor(row.original.syncStatus)"
+            variant="soft"
+            :label="row.original.syncStatus"
+          />
+        </div>
+      </template>
+
+      <!-- Rich Expandable Row (v-nuxt-ui standard Expansion layout) -->
+      <template #expanded="{ row }">
+        <div class="@container min-w-0 space-y-3 overflow-hidden">
+          <div class="flex min-w-0 items-center justify-between gap-2 rounded-md border border-default bg-muted px-2">
+            <UNavigationMenu
+              :items="expansionNav(row.original.id)"
+              variant="pill"
+              highlight
+              class="-mb-px min-w-0 overflow-x-auto"
+              :ui="{ root: 'py-1', item: 'py-0', list: 'gap-0', link: 'h-7 gap-1 px-2 py-1 text-xs after:-bottom-1', linkLeadingIcon: 'size-3.5' }"
+            />
+            <div class="flex shrink-0 items-center gap-1.5 py-1">
+              <UButton
+                size="xs"
+                color="primary"
+                variant="soft"
+                icon="i-lucide-layers"
+                :label="text('调整个人额外模型', 'Edit Extra Models')"
+                @click="openUnionDrawer(row.original)"
+              />
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-refresh-cw"
+                :label="text('重同步', 'Sync')"
+                @click="handleSyncKey(row.original)"
+              />
+            </div>
           </div>
 
-          <UCard :ui="{ body: 'p-0' }">
-            <div v-if="!filteredKeys.length && !loading" class="p-8">
-              <UEmpty
-                icon="i-lucide-key-round"
-                :title="text('暂无 Virtual Key', 'No virtual keys found')"
-                :description="text('为每位研发人员签发独立 Key 并绑定团队，默认继承团队模型包并可按需单独追加额外模型', 'Issue per-user Virtual Keys bound to teams with optional extra models')"
-              >
-                <template #actions>
-                  <UButton color="primary" size="sm" icon="i-lucide-plus" :label="text('签发 Virtual Key', 'Issue Virtual Key')" @click="openCreateKey" />
-                </template>
-              </UEmpty>
-            </div>
-            <div v-else class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead class="border-b border-default bg-elevated/50 text-xs text-muted">
-                  <tr>
-                    <th class="px-4 py-2.5 font-medium">{{ text('Key 别名 & 脱敏引用', 'Key Alias & Prefix') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('人员 / 绑定团队', 'User / Team') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('模型权限（团队继承 + 个人额外 = 生效并集）', 'Model Union (Inherited + Extra = Effective)') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('预算 / 限流', 'Quota / Limits') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('状态 / 同步', 'Status / Sync') }}</th>
-                    <th class="px-4 py-2.5 font-medium text-right">{{ text('操作', 'Actions') }}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-default">
-                  <tr v-for="k in filteredKeys" :key="k.id" class="align-top hover:bg-elevated/40">
-                    <td class="px-4 py-3">
-                      <div class="font-semibold">{{ k.alias }}</div>
-                      <div class="mt-0.5 font-mono text-xs text-muted">{{ k.keyPrefix || '—' }}</div>
-                    </td>
-                    <td class="px-4 py-3 text-xs">
-                      <div class="font-medium">{{ k.userDisplayName }} <span class="text-muted">(@{{ k.userName }})</span></div>
-                      <div class="mt-1">
-                        <UBadge v-if="k.teamName" color="info" variant="soft" size="xs">{{ k.teamName }} ({{ k.teamCode }})</UBadge>
-                        <UBadge v-else color="neutral" variant="outline" size="xs">{{ text('无团队', 'No team') }}</UBadge>
-                      </div>
-                    </td>
-                    <td class="max-w-md px-4 py-3">
-                      <div class="space-y-1.5">
-                        <div class="flex flex-wrap items-center gap-1">
-                          <span class="text-[11px] text-muted">{{ text('继承', 'Team') }}:</span>
-                          <UBadge
-                            v-for="m in k.inheritedModels"
-                            :key="`inh-${m.id}`"
-                            color="info"
-                            variant="subtle"
-                            size="xs"
-                            class="font-mono"
-                          >
-                            {{ m.modelKey }}
-                          </UBadge>
-                          <span v-if="!k.inheritedModels.length" class="text-[11px] text-muted">—</span>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-1">
-                          <span class="text-[11px] text-muted">{{ text('额外', 'Extra') }}:</span>
-                          <UBadge
-                            v-for="m in k.extraModels"
-                            :key="`ext-${m.id}`"
-                            color="warning"
-                            variant="soft"
-                            size="xs"
-                            class="font-mono"
-                          >
-                            +{{ m.modelKey }}
-                          </UBadge>
-                          <span v-if="!k.extraModels.length" class="text-[11px] text-muted">—</span>
-                        </div>
-                        <div class="flex items-center gap-1.5 pt-0.5 text-[11px]">
-                          <span class="font-medium text-success">{{ text('生效并集', 'Effective') }}: {{ k.effectiveModels.length }}</span>
-                          <UButton
-                            size="xs"
-                            color="primary"
-                            variant="link"
-                            class="p-0 text-[11px]"
-                            :label="text('配置额外模型 & 查看并集', 'Configure Extra & Union')"
-                            @click="openUnionDrawer(k)"
-                          />
-                        </div>
-                      </div>
-                    </td>
-                    <td class="px-4 py-3 text-xs tabular-nums">
-                      <div>{{ k.budgetUsd != null ? `$${k.budgetUsd}/${k.budgetResetDuration}` : text('预算不限', 'No cap') }}</div>
-                      <div class="text-muted">
-                        TPM: {{ k.tpmLimit != null ? formatTokens(k.tpmLimit) : '∞' }} · RPM: {{ k.rpmLimit != null ? k.rpmLimit : '∞' }}
-                      </div>
-                    </td>
-                    <td class="px-4 py-3">
-                      <div class="flex flex-col items-start gap-1">
-                        <UBadge :color="k.revokedAt ? 'error' : k.isActive ? 'success' : 'neutral'" variant="subtle" size="xs">
-                          {{ k.revokedAt ? text('已吊销', 'Revoked') : k.isActive ? text('启用', 'Active') : text('禁用', 'Disabled') }}
-                        </UBadge>
-                        <UBadge :color="syncBadgeColor(k.syncStatus)" variant="soft" size="xs">
-                          {{ k.syncStatus }}
-                        </UBadge>
-                      </div>
-                    </td>
-                    <td class="px-4 py-3 text-right">
-                      <div class="inline-flex items-center gap-1">
-                        <UButton
-                          size="xs"
-                          color="primary"
-                          variant="soft"
-                          icon="i-lucide-layers"
-                          :title="text('并集权限与额外模型', 'Union & Extra Models')"
-                          @click="openUnionDrawer(k)"
-                        />
-                        <UButton
-                          size="xs"
-                          color="neutral"
-                          variant="ghost"
-                          icon="i-lucide-refresh-cw"
-                          :loading="actionLoadingId === k.id"
-                          :title="text('手动重同步', 'Re-sync to Bifrost')"
-                          @click="handleSyncKey(k)"
-                        />
-                        <UButton
-                          size="xs"
-                          color="neutral"
-                          variant="ghost"
-                          icon="i-lucide-pencil"
-                          :disabled="!!k.revokedAt"
-                          @click="openEditKey(k)"
-                        />
-                        <VButtonConfirm
-                          :button="{ size: 'xs', color: 'warning', variant: 'ghost', icon: 'i-lucide-rotate-cw', disabled: !!k.revokedAt }"
-                          :confirm-button="{ size: 'xs', color: 'warning', label: text('确认轮换', 'Rotate') }"
-                          @confirm="handleRotateKey(k)"
-                        />
-                        <VButtonConfirm
-                          :button="{ size: 'xs', color: 'error', variant: 'ghost', icon: 'i-lucide-ban', disabled: !!k.revokedAt }"
-                          :confirm-button="{ size: 'xs', color: 'error', label: text('确认吊销', 'Revoke') }"
-                          @confirm="handleRevokeKey(k)"
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </UCard>
-        </template>
+          <div v-if="getExpandedTab(row.original.id) === 'union'" class="grid gap-3 @xl:grid-cols-3">
+            <section class="overflow-hidden rounded-(--ui-radius) border border-default bg-default">
+              <header class="flex min-h-10 items-center justify-between border-b border-default px-3.5 py-2">
+                <div class="flex items-center gap-2">
+                  <span class="flex size-5 items-center justify-center rounded-(--ui-radius) bg-info/10 text-info">
+                    <UIcon name="i-lucide-lock" class="size-3.5" />
+                  </span>
+                  <h4 class="text-xs font-semibold text-highlighted">{{ text('团队继承 (只读)', 'Team Inherited') }}</h4>
+                </div>
+                <span class="font-mono text-xs text-muted tabular-nums">{{ row.original.inheritedModels.length }}</span>
+              </header>
+              <div class="p-3.5">
+                <div v-if="row.original.inheritedModels.length" class="flex flex-wrap gap-1">
+                  <UBadge
+                    v-for="m in row.original.inheritedModels"
+                    :key="`inh-${m.id}`"
+                    color="info"
+                    variant="subtle"
+                    size="xs"
+                    class="font-mono"
+                  >
+                    {{ m.fullModelName }}
+                  </UBadge>
+                </div>
+                <p v-else class="text-xs text-muted">{{ text('无团队继承模型', 'None') }}</p>
+              </div>
+            </section>
 
-        <!-- Users Tab -->
-        <template v-else>
-          <UCard :ui="{ body: 'p-0' }">
-            <div v-if="!users.length && !loading" class="p-8">
-              <UEmpty
-                icon="i-lucide-user-round"
-                :title="text('暂无人员记录', 'No users yet')"
-                :description="text('先创建人员并绑定所属团队，再为其签发专属 Virtual Key', 'Add users and bind them to teams before issuing Virtual Keys')"
-              >
-                <template #actions>
-                  <UButton color="primary" size="sm" icon="i-lucide-user-plus" :label="text('新增人员', 'Add User')" @click="openCreateUser" />
-                </template>
-              </UEmpty>
-            </div>
-            <div v-else class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead class="border-b border-default bg-elevated/50 text-xs text-muted">
-                  <tr>
-                    <th class="px-4 py-2.5 font-medium">{{ text('姓名 / 用户名', 'User') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('邮箱', 'Email') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('默认团队', 'Default Team') }}</th>
-                    <th class="px-4 py-2.5 font-medium text-right">{{ text('Key 数量', 'Keys') }}</th>
-                    <th class="px-4 py-2.5 font-medium">{{ text('状态', 'Status') }}</th>
-                    <th class="px-4 py-2.5 font-medium text-right">{{ text('操作', 'Actions') }}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-default">
-                  <tr v-for="u in users" :key="u.id" class="hover:bg-elevated/40">
-                    <td class="px-4 py-2.5">
-                      <div class="font-medium">{{ u.displayName }}</div>
-                      <div class="font-mono text-xs text-muted">@{{ u.username }}</div>
-                    </td>
-                    <td class="px-4 py-2.5 text-xs text-muted">{{ u.email || '—' }}</td>
-                    <td class="px-4 py-2.5">
-                      <UBadge v-if="u.teamName" color="info" variant="soft" size="sm">{{ u.teamName }}</UBadge>
-                      <span v-else class="text-xs text-muted">—</span>
-                    </td>
-                    <td class="px-4 py-2.5 text-right font-mono text-xs tabular-nums">{{ u.keyCount }}</td>
-                    <td class="px-4 py-2.5">
-                      <UBadge :color="u.isActive ? 'success' : 'neutral'" variant="subtle" size="sm">
-                        {{ u.isActive ? text('正常', 'Active') : text('停用', 'Disabled') }}
-                      </UBadge>
-                    </td>
-                    <td class="px-4 py-2.5 text-right">
-                      <div class="inline-flex items-center gap-1">
-                        <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" @click="openEditUser(u)" />
-                        <VButtonConfirm
-                          :button="{ size: 'xs', color: 'error', variant: 'ghost', icon: 'i-lucide-trash-2' }"
-                          :confirm-button="{ size: 'xs', color: 'error', label: text('确认删除', 'Confirm') }"
-                          @confirm="handleDeleteUser(u)"
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </UCard>
-        </template>
-      </div>
-    </VScrollArea>
+            <section class="overflow-hidden rounded-(--ui-radius) border border-default bg-default">
+              <header class="flex min-h-10 items-center justify-between border-b border-default px-3.5 py-2">
+                <div class="flex items-center gap-2">
+                  <span class="flex size-5 items-center justify-center rounded-(--ui-radius) bg-warning/10 text-warning">
+                    <UIcon name="i-lucide-plus-circle" class="size-3.5" />
+                  </span>
+                  <h4 class="text-xs font-semibold text-highlighted">{{ text('个人额外 (独立)', 'Personal Extra') }}</h4>
+                </div>
+                <span class="font-mono text-xs text-muted tabular-nums">{{ row.original.extraModels.length }}</span>
+              </header>
+              <div class="p-3.5">
+                <div v-if="row.original.extraModels.length" class="flex flex-wrap gap-1">
+                  <UBadge
+                    v-for="m in row.original.extraModels"
+                    :key="`ext-${m.id}`"
+                    color="warning"
+                    variant="soft"
+                    size="xs"
+                    class="font-mono"
+                  >
+                    +{{ m.fullModelName }}
+                  </UBadge>
+                </div>
+                <p v-else class="text-xs text-muted">{{ text('未追加个人额外模型', 'None') }}</p>
+              </div>
+            </section>
 
-    <!-- Key Union Permission & Extra Models Slideover -->
-    <USlideover
-      v-model:open="detailDrawerOpen"
-      :title="activeKey ? `${text('Key 模型权限并集与同步状态', 'Key Model Union & Sync')}: ${activeKey.alias}` : ''"
-      :ui="{ content: 'max-w-2xl' }"
+            <section class="overflow-hidden rounded-(--ui-radius) border border-default bg-default">
+              <header class="flex min-h-10 items-center justify-between border-b border-default px-3.5 py-2">
+                <div class="flex items-center gap-2">
+                  <span class="flex size-5 items-center justify-center rounded-(--ui-radius) bg-success/10 text-success">
+                    <UIcon name="i-lucide-check-circle-2" class="size-3.5" />
+                  </span>
+                  <h4 class="text-xs font-semibold text-highlighted">{{ text('最终生效并集', 'Effective Union') }}</h4>
+                </div>
+                <span class="font-mono text-xs text-success tabular-nums">{{ row.original.effectiveModels.length }}</span>
+              </header>
+              <div class="p-3.5">
+                <div v-if="row.original.effectiveModels.length" class="flex flex-wrap gap-1">
+                  <UBadge
+                    v-for="m in row.original.effectiveModels"
+                    :key="`eff-${m.id}`"
+                    color="success"
+                    variant="soft"
+                    size="xs"
+                    class="font-mono"
+                  >
+                    {{ m.fullModelName }}
+                  </UBadge>
+                </div>
+                <p v-else class="text-xs text-warning">{{ text('空并集（Bifrost 全拒绝 403）', 'Empty (403 deny all)') }}</p>
+              </div>
+            </section>
+          </div>
+
+          <div v-else class="overflow-hidden rounded-(--ui-radius) border border-default bg-default">
+            <div v-if="row.original.nodeBindings.length" class="divide-y divide-default text-xs">
+              <div v-for="b in row.original.nodeBindings" :key="b.nodeId" class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium text-highlighted">{{ b.nodeName }}</span>
+                    <UBadge :color="syncBadgeColor(b.syncStatus)" variant="subtle" size="xs">{{ b.syncStatus }}</UBadge>
+                  </div>
+                  <div class="mt-0.5 font-mono text-[11px] text-muted">
+                    VK ID: {{ b.externalVkId || '—' }} · {{ b.syncedModels.length }} models · {{ formatTime(b.lastSyncedAt) }}
+                  </div>
+                  <p v-if="b.lastError" class="mt-1 text-error">{{ b.lastError }}</p>
+                </div>
+              </div>
+            </div>
+            <p v-else class="p-4 text-xs text-muted">{{ text('暂无节点同步绑定记录', 'No gateway node bindings yet') }}</p>
+          </div>
+        </div>
+      </template>
+
+      <template #card="{ row }">
+        <div class="space-y-2.5" :class="(row.original.revokedAt || !row.original.isActive) && 'opacity-60'">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <button
+                type="button"
+                class="cursor-pointer truncate text-sm font-semibold text-highlighted hover:text-primary"
+                @click.stop="openUnionDrawer(row.original)"
+              >
+                {{ row.original.alias }}
+              </button>
+              <p class="truncate font-mono text-xs text-muted">{{ row.original.keyPrefix || '—' }}</p>
+            </div>
+            <VTableCellBadge :color="syncBadgeColor(row.original.syncStatus)" variant="soft" :label="row.original.syncStatus" />
+          </div>
+          <div class="flex items-center justify-between text-xs text-muted">
+            <span class="truncate">{{ row.original.userDisplayName }} · {{ row.original.teamName || text('无团队', 'No team') }}</span>
+            <span class="shrink-0 font-mono text-success tabular-nums">
+              {{ row.original.effectiveModels.length }} {{ text('生效模型', 'models') }}
+            </span>
+          </div>
+        </div>
+      </template>
+    </VResourceTable>
+
+    <!-- Key Union & Extra Models Slideover -->
+    <KeysKeyUnionDrawer
+      v-model:open="unionDrawerOpen"
+      :virtual-key="activeKey"
+      :models="models"
+      @updated="reloadTable"
+      @sync="handleSyncKey"
+    />
+
+    <!-- One-Time Plaintext Secret Reveal Modal -->
+    <KeysKeySecretModal
+      v-model:open="secretModalOpen"
+      :alias="revealedAlias"
+      :plaintext-key="revealedSecret"
+      :reason="revealedReason"
+    />
+
+    <!-- Detail Drawer -->
+    <VDetailDrawer
+      v-model:open="detailOpen"
+      :title="detailRow ? detailRow.alias : text('Key 详情', 'Key Details')"
+      :description="detailRow?.keyPrefix"
+      :data="detailRow"
+      :items="detailItems"
+      :columns="2"
+    >
+      <template #footer>
+        <div class="flex w-full justify-end gap-2">
+          <UButton
+            v-if="detailRow"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-layers"
+            :label="text('并集与额外模型', 'Union & Extra')"
+            @click="() => { detailOpen = false; openUnionDrawer(detailRow!) }"
+          />
+          <UButton
+            v-if="detailRow && !detailRow.revokedAt"
+            color="primary"
+            icon="i-lucide-pencil"
+            :label="text('编辑配额', 'Edit')"
+            @click="() => { detailOpen = false; openEdit(detailRow!) }"
+          />
+        </div>
+      </template>
+    </VDetailDrawer>
+
+    <!-- Confirm Rotate / Revoke Modal -->
+    <UModal
+      v-model:open="confirmModalOpen"
+      :title="confirmAction === 'rotate' ? text('确认轮换 Virtual Key 密钥？', 'Rotate Virtual Key Secret?') : text('确认吊销此 Virtual Key？', 'Revoke Virtual Key?')"
+      :description="confirmAction === 'rotate'
+        ? text('旧密钥将立即失效，系统将生成新的明文 Key 并仅展示一次。', 'The previous secret is immediately invalidated and a new one-time key is generated.')
+        : text('吊销后此 Key 将立即被 Bifrost 节点拒绝，且无法恢复。', 'Revoking immediately blocks inference on Bifrost and cannot be undone.')"
     >
       <template #body>
-        <div v-if="activeKey" class="space-y-4">
-          <!-- Formula Banner -->
-          <div class="rounded-lg border border-default bg-elevated/50 p-3 text-xs">
-            <div class="font-mono font-semibold text-primary">
-              EffectiveModels(Key) = Union(TeamPackages) ∪ KeyExtraModels
-            </div>
-            <div class="mt-1 text-muted">
-              {{ text('所属团队：', 'Team: ') }}<strong>{{ activeKey.teamName || text('无团队', 'None') }}</strong>
-              · {{ text('脱敏引用：', 'Prefix: ') }}<span class="font-mono">{{ activeKey.keyPrefix }}</span>
-            </div>
-          </div>
-
-          <!-- 1. Inherited Team Models (Read-Only) -->
-          <UCard>
-            <template #header>
-              <div class="flex items-center justify-between text-xs font-semibold">
-                <div class="flex items-center gap-1.5">
-                  <UIcon name="i-lucide-lock" class="size-3.5 text-info" />
-                  <span>{{ text('1. 团队默认继承模型（只读，随团队模型包自动联动）', '1. Team Inherited Models (Read-only)') }}</span>
-                </div>
-                <UBadge color="info" variant="soft" size="xs">{{ activeKey.inheritedModels.length }}</UBadge>
-              </div>
-            </template>
-            <div v-if="activeKey.inheritedModels.length" class="flex flex-wrap gap-1.5">
-              <UBadge
-                v-for="m in activeKey.inheritedModels"
-                :key="m.id"
-                color="info"
-                variant="subtle"
-                size="sm"
-                class="font-mono"
-              >
-                {{ m.fullModelName }}
-                <span v-if="m.sourcePackageCodes?.length" class="ms-1 opacity-75">[{{ m.sourcePackageCodes.join(', ') }}]</span>
-              </UBadge>
-            </div>
-            <p v-else class="text-xs text-muted">{{ text('当前团队尚未分配模型包或未绑定团队', 'No models inherited from team packages') }}</p>
-          </UCard>
-
-          <!-- 2. Personal Extra Models (Editable) -->
-          <UCard>
-            <template #header>
-              <div class="flex items-center justify-between text-xs font-semibold">
-                <div class="flex items-center gap-1.5">
-                  <UIcon name="i-lucide-plus-circle" class="size-3.5 text-warning" />
-                  <span>{{ text('2. 个人额外追加模型 (extra_models，独立持久化，改包永不覆盖)', '2. Personal Extra Models (Independent, preserved across package edits)') }}</span>
-                </div>
-                <UBadge color="warning" variant="soft" size="xs">{{ extraDraftIds.length }}</UBadge>
-              </div>
-            </template>
-            <div class="max-h-52 space-y-1 overflow-y-auto">
-              <div
-                v-for="m in models"
-                :key="m.id"
-                class="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 text-xs hover:bg-elevated"
-                @click="extraDraftIds = toggleId(extraDraftIds, m.id)"
-              >
-                <div class="flex items-center gap-2">
-                  <UCheckbox :model-value="extraDraftIds.includes(m.id)" @click.stop @update:model-value="extraDraftIds = toggleId(extraDraftIds, m.id)" />
-                  <span class="font-medium">{{ m.displayName }}</span>
-                  <span class="font-mono text-muted">{{ m.fullModelName }}</span>
-                </div>
-                <div class="flex items-center gap-1">
-                  <UBadge v-if="activeKey.inheritedModels.some(x => x.id === m.id)" color="info" variant="subtle" size="xs">
-                    {{ text('团队已含', 'In team') }}
-                  </UBadge>
-                  <UBadge v-if="extraDraftIds.includes(m.id)" color="warning" variant="soft" size="xs">
-                    extra
-                  </UBadge>
-                </div>
-              </div>
-            </div>
-          </UCard>
-
-          <!-- 3. Final Effective Union -->
-          <UCard>
-            <template #header>
-              <div class="flex items-center justify-between text-xs font-semibold">
-                <div class="flex items-center gap-1.5">
-                  <UIcon name="i-lucide-check-circle-2" class="size-3.5 text-success" />
-                  <span>{{ text('3. 最终生效模型并集（实际下发至 Bifrost 节点）', '3. Final Effective Model Union (Enforced by Bifrost)') }}</span>
-                </div>
-                <UBadge color="success" variant="soft" size="xs">{{ liveDrawerEffective.length }}</UBadge>
-              </div>
-            </template>
-            <div v-if="liveDrawerEffective.length" class="flex flex-wrap gap-1.5">
-              <UBadge
-                v-for="m in liveDrawerEffective"
-                :key="m.id"
-                color="success"
-                variant="soft"
-                size="sm"
-                class="font-mono"
-              >
-                {{ m.fullModelName }}
-                <span class="ms-1 text-[10px] opacity-75">
-                  ({{ m.fromTeam && m.fromExtra ? text('团队+个人', 'team+extra') : m.fromTeam ? text('团队', 'team') : text('个人', 'extra') }})
-                </span>
-              </UBadge>
-            </div>
-            <UAlert v-else color="warning" variant="soft" :title="text('生效模型为空：Bifrost 将拦截全部推理请求 (403)', 'Empty effective set: Bifrost denies all models (403)')" />
-          </UCard>
-
-          <!-- Node Bindings Status -->
-          <UCard>
-            <template #header>
-              <div class="flex items-center justify-between text-xs font-semibold">
-                <span>{{ text('多节点下发绑定状态', 'Gateway Node Bindings') }}</span>
-                <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-refresh-cw" :label="text('立即重同步', 'Sync Now')" @click="handleSyncKey(activeKey)" />
-              </div>
-            </template>
-            <div v-if="activeKey.nodeBindings.length" class="space-y-2 text-xs">
-              <div v-for="b in activeKey.nodeBindings" :key="b.nodeId" class="rounded-md border border-default p-2.5">
-                <div class="flex items-center justify-between">
-                  <span class="font-medium">{{ b.nodeName }}</span>
-                  <UBadge :color="syncBadgeColor(b.syncStatus)" variant="soft" size="xs">{{ b.syncStatus }}</UBadge>
-                </div>
-                <div class="mt-1 font-mono text-[11px] text-muted">
-                  VK ID: {{ b.externalVkId || '—' }} · {{ text('最近同步', 'Synced') }}: {{ formatTime(b.lastSyncedAt) }}
-                </div>
-                <div v-if="b.lastError" class="mt-1 text-error">{{ b.lastError }}</div>
-              </div>
-            </div>
-            <p v-else class="text-xs text-muted">{{ text('暂无网关节点绑定记录', 'No node bindings yet') }}</p>
-          </UCard>
+        <div v-if="confirmTarget" class="rounded-lg border border-default bg-muted/25 p-3 text-xs">
+          <div class="font-semibold text-highlighted">{{ confirmTarget.alias }}</div>
+          <div class="mt-0.5 font-mono text-muted">{{ confirmTarget.keyPrefix }} · {{ confirmTarget.userDisplayName }}</div>
         </div>
       </template>
       <template #footer>
         <div class="flex w-full justify-end gap-2">
-          <UButton color="neutral" variant="outline" :label="text('关闭', 'Close')" @click="detailDrawerOpen = false" />
+          <UButton color="neutral" variant="outline" :label="text('取消', 'Cancel')" @click="confirmModalOpen = false" />
           <UButton
-            color="primary"
-            :loading="savingExtra"
-            :disabled="!!activeKey?.revokedAt"
-            icon="i-lucide-save"
-            :label="text('保存个人额外模型并同步', 'Save Extra Models & Sync')"
-            @click="saveExtraModels"
+            :color="confirmAction === 'rotate' ? 'warning' : 'error'"
+            :loading="confirmingAction"
+            :label="confirmAction === 'rotate' ? text('确认轮换', 'Confirm Rotate') : text('确认吊销', 'Confirm Revoke')"
+            @click="executeLifecycleAction"
           />
         </div>
-      </template>
-    </USlideover>
-
-    <!-- One-Time Plaintext Secret Reveal Modal -->
-    <UModal v-model:open="secretModalOpen" :title="revealedReason === 'rotated' ? text('Key 密钥已轮换（仅展示一次）', 'Key Rotated (Shown Once)') : text('Virtual Key 签发成功（仅展示一次）', 'Virtual Key Issued (Shown Once)')">
-      <template #body>
-        <div class="space-y-3">
-          <UAlert
-            color="warning"
-            variant="soft"
-            icon="i-lucide-alert-triangle"
-            :title="text('请立即复制并安全保存明文 Key', 'Copy and save this key now')"
-            :description="text('系统数据库仅存储 SHA-256 哈希与前缀摘要，关闭此弹窗后将无法再次查看完整明文。', 'Only the SHA-256 hash and masked prefix are stored; this plaintext secret will never be shown again.')"
-          />
-          <div class="rounded-lg border border-default bg-elevated p-3">
-            <div class="mb-1 text-xs text-muted">{{ text('Key 别名', 'Key Alias') }}: {{ revealedAlias }}</div>
-            <VCopyableText :value="revealedSecret" mono always-show-icon />
-          </div>
-          <div class="rounded-lg border border-default bg-elevated/40 p-3 font-mono text-[11px] text-muted">
-            <div class="mb-1 font-sans text-xs font-medium text-default">{{ text('快速调用示例', 'Quick Test Example') }}</div>
-            <pre class="overflow-x-auto whitespace-pre-wrap">curl -X POST /v1/chat/completions \
-  -H "Authorization: Bearer {{ revealedSecret }}" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"mock-openai/model-a","messages":[{"role":"user","content":"Hello"}]}'</pre>
-          </div>
-        </div>
-      </template>
-      <template #footer>
-        <UButton color="primary" :label="text('我已妥善保存', 'I have saved this key')" @click="secretModalOpen = false" />
       </template>
     </UModal>
 
-    <!-- Create / Edit Key Modal -->
-    <UModal v-model:open="keyModalOpen" :title="editingKey ? text('编辑 Virtual Key', 'Edit Virtual Key') : text('签发新 Virtual Key', 'Issue Virtual Key')">
+    <!-- Create / Edit Key Slideover -->
+    <USlideover
+      v-model:open="formOpen"
+      :title="editingKey ? text('编辑 Virtual Key', 'Edit Virtual Key') : text('签发新 Virtual Key', 'Issue Virtual Key')"
+      :description="editingKey
+        ? text('切换所属团队仅更新团队继承部分，绝不清空已配置的个人额外模型。', 'Changing teams updates inherited models only; extra_models are preserved.')
+        : text('明文密钥仅在签发完成时展示一次，请即时妥善保存。', 'The plaintext key is shown once upon issuance.')"
+      :ui="{ content: 'w-full max-w-lg' }"
+    >
       <template #body>
-        <div class="space-y-3">
-          <div class="grid grid-cols-2 gap-3">
-            <UFormField :label="text('所属人员', 'Owner User')" required>
+        <UForm
+          id="key-form"
+          :schema="keySchema"
+          :state="keyForm"
+          class="space-y-4"
+          @submit="saveKey"
+        >
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <UFormField name="userId" :label="text('所属人员', 'Owner User')" required>
               <USelect v-model="keyForm.userId" :disabled="!!editingKey" :items="userOptions" class="w-full" />
             </UFormField>
-            <UFormField :label="text('绑定团队（自动继承团队模型包）', 'Bind Team')">
+            <UFormField name="teamId" :label="text('绑定团队（自动继承模型包）', 'Bind Team')">
               <USelect v-model="keyForm.teamId" :items="teamOptions" class="w-full" />
             </UFormField>
           </div>
 
-          <div v-if="selectedCreateTeam" class="rounded-md border border-default bg-elevated/50 p-2.5 text-xs">
-            <div class="text-muted">{{ text('将从团队自动继承以下模型：', 'Inherited models from team:') }}</div>
-            <div v-if="selectedCreateTeam.inheritedModels.length" class="mt-1 flex flex-wrap gap-1">
-              <UBadge v-for="m in selectedCreateTeam.inheritedModels" :key="m.id" color="info" variant="subtle" size="xs" class="font-mono">
+          <div v-if="selectedCreateTeam" class="rounded-lg border border-default bg-muted/25 p-3 text-xs">
+            <div class="text-muted">
+              {{ text('将从团队自动继承以下模型：', 'Models automatically inherited from team:') }}
+            </div>
+            <div v-if="selectedCreateTeam.inheritedModels.length" class="mt-1.5 flex flex-wrap gap-1">
+              <UBadge
+                v-for="m in selectedCreateTeam.inheritedModels"
+                :key="m.id"
+                color="info"
+                variant="subtle"
+                size="xs"
+                class="font-mono"
+              >
                 {{ m.fullModelName }}
               </UBadge>
             </div>
-            <span v-else class="text-muted">{{ text('该团队暂无模型包', 'Team has no packages yet') }}</span>
+            <span v-else class="mt-1 inline-block text-dimmed">{{ text('该团队暂未分配模型包', 'Team has no packages yet') }}</span>
           </div>
 
-          <div class="grid grid-cols-2 gap-3">
-            <UFormField :label="text('Key 别名', 'Key Alias')" required>
-              <UInput v-model="keyForm.alias" placeholder="e.g. zhangsan-key" class="w-full" />
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <UFormField name="alias" :label="text('Key 别名', 'Key Alias')" required>
+              <UInput v-model="keyForm.alias" placeholder="e.g. zhangsan-key" class="w-full font-mono" />
             </UFormField>
-            <UFormField :label="text('预算周期', 'Budget Reset')">
+            <UFormField name="budgetResetDuration" :label="text('预算重置周期', 'Budget Reset')">
               <USelect
                 v-model="keyForm.budgetResetDuration"
                 :items="[
-                  { label: '每月 (1M)', value: '1M' },
-                  { label: '每周 (1w)', value: '1w' },
-                  { label: '每天 (1d)', value: '1d' },
-                  { label: '每小时 (1h)', value: '1h' }
+                  { label: text('每月 (1M)', 'Monthly (1M)'), value: '1M' },
+                  { label: text('每周 (1w)', 'Weekly (1w)'), value: '1w' },
+                  { label: text('每天 (1d)', 'Daily (1d)'), value: '1d' },
+                  { label: text('每小时 (1h)', 'Hourly (1h)'), value: '1h' }
                 ]"
                 class="w-full"
               />
             </UFormField>
           </div>
-          <UFormField :label="text('描述', 'Description')">
-            <UInput v-model="keyForm.description" class="w-full" />
+
+          <UFormField name="description" :label="text('用途备注', 'Description')">
+            <UInput v-model="keyForm.description" :placeholder="text('如 Claude Code / 本地 IDE 专用', 'e.g. Claude Code / IDE')" class="w-full" />
           </UFormField>
+
           <div class="grid grid-cols-3 gap-3">
-            <UFormField :label="text('预算上限 ($)', 'Budget USD')">
-              <UInput v-model="keyForm.budgetUsd" type="number" step="1" placeholder="Optional" class="w-full" />
+            <UFormField name="budgetUsd" :label="text('预算 ($)', 'Budget USD')">
+              <UInput v-model="keyForm.budgetUsd" type="number" step="1" placeholder="Optional" class="w-full tabular-nums" />
             </UFormField>
-            <UFormField :label="text('TPM 限流', 'TPM Limit')">
-              <UInput v-model="keyForm.tpmLimit" type="number" placeholder="Optional" class="w-full" />
+            <UFormField name="tpmLimit" :label="text('TPM 限流', 'TPM Limit')">
+              <UInput v-model="keyForm.tpmLimit" type="number" placeholder="Optional" class="w-full tabular-nums" />
             </UFormField>
-            <UFormField :label="text('RPM 限流', 'RPM Limit')">
-              <UInput v-model="keyForm.rpmLimit" type="number" placeholder="Optional" class="w-full" />
+            <UFormField name="rpmLimit" :label="text('RPM 限流', 'RPM Limit')">
+              <UInput v-model="keyForm.rpmLimit" type="number" placeholder="Optional" class="w-full tabular-nums" />
             </UFormField>
           </div>
 
-          <div v-if="!editingKey && models.length">
-            <div class="mb-1 text-xs font-medium">{{ text('可选：初始个人额外追加模型 (extra_models)', 'Optional: Initial Extra Models') }}</div>
-            <div class="max-h-32 space-y-1 overflow-y-auto rounded-md border border-default p-2">
-              <label v-for="m in models" :key="m.id" class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-elevated">
-                <UCheckbox :model-value="keyForm.extraModelIds.includes(m.id)" @update:model-value="keyForm.extraModelIds = toggleId(keyForm.extraModelIds, m.id)" />
-                <span class="font-mono">{{ m.fullModelName }}</span>
+          <div v-if="!editingKey && models.length" class="space-y-2">
+            <div class="flex items-center justify-between text-xs font-medium text-highlighted">
+              <span>{{ text('可选：初始个人额外追加模型 (extra_models)', 'Optional: Initial Extra Models') }}</span>
+              <span class="text-muted tabular-nums">{{ keyForm.extraModelIds.length }}</span>
+            </div>
+            <div class="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-default p-2">
+              <label v-for="m in models" :key="m.id" class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-muted/50">
+                <UCheckbox :model-value="keyForm.extraModelIds.includes(m.id)" @update:model-value="toggleCreateExtra(m.id)" />
+                <span class="font-mono text-highlighted">{{ m.fullModelName }}</span>
               </label>
             </div>
           </div>
 
-          <USwitch v-if="editingKey" v-model="keyForm.isActive" :label="text('启用该 Key（关闭后 Bifrost 立即拒绝请求）', 'Active')" />
-        </div>
-      </template>
-      <template #footer>
-        <UButton color="neutral" variant="outline" :label="text('取消', 'Cancel')" @click="keyModalOpen = false" />
-        <UButton color="primary" :loading="savingKey" :label="editingKey ? text('保存并同步', 'Save & Sync') : text('签发并同步', 'Issue & Sync')" @click="saveKey" />
-      </template>
-    </UModal>
-
-    <!-- Create / Edit User Modal -->
-    <UModal v-model:open="userModalOpen" :title="editingUser ? text('编辑人员', 'Edit User') : text('新增人员', 'Add User')">
-      <template #body>
-        <div class="space-y-3">
-          <div class="grid grid-cols-2 gap-3">
-            <UFormField :label="text('用户名 (username)', 'Username')" required>
-              <UInput v-model="userForm.username" :disabled="!!editingUser" placeholder="e.g. zhangsan" class="w-full" />
-            </UFormField>
-            <UFormField :label="text('姓名 / 昵称', 'Display Name')" required>
-              <UInput v-model="userForm.displayName" placeholder="e.g. 张三" class="w-full" />
-            </UFormField>
+          <div v-if="editingKey" class="rounded-lg border border-default bg-muted/20 p-3.5">
+            <USwitch v-model="keyForm.isActive" :label="text('启用该 Key（关闭后 Bifrost 立即拒绝推理）', 'Active (disabling immediately blocks inference)')" />
           </div>
-          <UFormField :label="text('邮箱', 'Email')">
-            <UInput v-model="userForm.email" type="email" placeholder="zhangsan@company.com" class="w-full" />
-          </UFormField>
-          <UFormField :label="text('默认所属团队', 'Default Team')">
-            <USelect v-model="userForm.teamId" :items="teamOptions" class="w-full" />
-          </UFormField>
-          <USwitch v-model="userForm.isActive" :label="text('启用账号', 'Active')" />
-        </div>
+        </UForm>
       </template>
       <template #footer>
-        <UButton color="neutral" variant="outline" :label="text('取消', 'Cancel')" @click="userModalOpen = false" />
-        <UButton color="primary" :loading="savingUser" :label="text('保存', 'Save')" @click="saveUser" />
+        <div class="flex w-full justify-end gap-2">
+          <UButton color="neutral" variant="outline" :label="text('取消', 'Cancel')" @click="formOpen = false" />
+          <UButton
+            type="submit"
+            form="key-form"
+            color="primary"
+            :loading="savingKey"
+            :label="editingKey ? text('保存并同步', 'Save & Sync') : text('签发并同步', 'Issue & Sync')"
+          />
+        </div>
       </template>
-    </UModal>
+    </USlideover>
   </div>
 </template>

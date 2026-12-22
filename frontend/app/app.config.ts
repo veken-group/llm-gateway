@@ -1,6 +1,6 @@
 export default defineAppConfig({
   theme: {
-    radius: 0.375,
+    radius: 0.25,
     blackAsPrimary: false,
     showBreadcrumb: false
   },

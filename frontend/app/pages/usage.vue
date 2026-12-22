@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import type { TeamDTO, UsageBreakdownRowDTO, UsageOverviewDTO, UsageTimePointDTO, VirtualKeyDTO } from '~/types/api'
+import type { NavigationMenuItem, TableColumn } from '@nuxt/ui'
+import type { KpiStripItem } from '#v/components/data/KpiStrip.vue'
+import type {
+  TeamDTO,
+  UsageBreakdownRowDTO,
+  UsageOverviewDTO,
+  UsageTimePointDTO,
+  VirtualKeyDTO
+} from '~/types/api'
 
 defineOptions({ name: 'CloseAiUsagePage' })
 
@@ -7,6 +15,7 @@ const { text } = useLibraryLocale()
 const api = useCloseAiApi()
 const toast = useToast()
 
+const activeView = ref<'trends' | 'breakdown'>('trends')
 const loading = ref(false)
 const rangePreset = ref<'1h' | '24h' | '7d' | '30d'>('24h')
 const interval = ref<'1m' | '5m' | '15m' | '1h' | '1d'>('1h')
@@ -14,17 +23,35 @@ const filterTeamId = ref<number | undefined>(undefined)
 const filterKeyId = ref<number | undefined>(undefined)
 const filterModel = ref('')
 const groupBy = ref<'key' | 'team' | 'model'>('key')
+const breakdownSearch = ref('')
+
+const tokenChartType = ref<'bar' | 'area' | 'line'>('bar')
+const tokenStacked = ref(true)
 
 const teams = ref<TeamDTO[]>([])
 const keys = ref<VirtualKeyDTO[]>([])
 const overview = ref<UsageOverviewDTO | null>(null)
 const points = ref<UsageTimePointDTO[]>([])
 const breakdown = ref<UsageBreakdownRowDTO[]>([])
+const breakdownTableRef = useTemplateRef<{ refresh: (reload?: boolean) => Promise<void> }>('breakdownTableRef')
 
-const groupTabs = computed(() => [
-  { label: text('按 Virtual Key', 'By Virtual Key'), value: 'key', icon: 'i-lucide-key-round' },
-  { label: text('按团队', 'By Team'), value: 'team', icon: 'i-lucide-users' },
-  { label: text('按模型', 'By Model'), value: 'model', icon: 'i-lucide-cpu' }
+const viewNavItems = computed<NavigationMenuItem[]>(() => [
+  {
+    label: text('趋势与拆解', 'Trends & Split'),
+    icon: 'i-lucide-chart-spline',
+    active: activeView.value === 'trends',
+    onSelect: () => {
+      activeView.value = 'trends'
+    }
+  },
+  {
+    label: text('多维明细排行', 'Breakdown Table'),
+    icon: 'i-lucide-table-2',
+    active: activeView.value === 'breakdown',
+    onSelect: () => {
+      activeView.value = 'breakdown'
+    }
+  }
 ])
 
 const teamOptions = computed(() => [
@@ -52,18 +79,79 @@ function computeBounds(): { startTime: string, endTime: string } {
   }
 }
 
+function formatBucketLabel(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  if (rangePreset.value === '1h' || rangePreset.value === '24h') {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+  return d.toLocaleDateString([], { month: 'numeric', day: 'numeric' })
+}
+
+const kpiItems = computed<KpiStripItem[]>(() => {
+  const s = overview.value?.summary
+  return [
+    {
+      key: 'input',
+      label: text('新增输入 (input_tokens)', 'Input Tokens'),
+      value: formatTokens(s?.inputTokens),
+      icon: 'i-lucide-arrow-up-right',
+      sparkline: points.value.map(p => p.inputTokens),
+      sparklineColor: 'primary'
+    },
+    {
+      key: 'cached',
+      label: text('缓存命中 (cached_tokens)', 'Cached Tokens'),
+      value: formatTokens(s?.cachedTokens),
+      delta: formatPercent(s?.cacheHitRate),
+      trend: (s?.cacheHitRate ?? 0) >= 0.5 ? 'up' : 'flat',
+      icon: 'i-lucide-zap',
+      sparkline: points.value.map(p => p.cachedTokens),
+      sparklineColor: 'success'
+    },
+    {
+      key: 'output',
+      label: text('模型输出 (output_tokens)', 'Output Tokens'),
+      value: formatTokens(s?.outputTokens),
+      icon: 'i-lucide-arrow-down-left',
+      sparkline: points.value.map(p => p.outputTokens),
+      sparklineColor: 'warning'
+    },
+    {
+      key: 'requests',
+      label: text('请求量与 429', 'Requests & 429'),
+      value: (s?.totalRequests || 0).toLocaleString(),
+      hint: `${text('成功', 'OK')} ${s?.successRequests || 0} · 429: ${s?.rateLimited429Requests || 0} · ${text('失败', 'Err')} ${s?.errorRequests || 0}`,
+      icon: 'i-lucide-activity',
+      sparkline: points.value.map(p => p.requests),
+      sparklineColor: 'primary'
+    },
+    {
+      key: 'cost',
+      label: text('总费用 / P95 延迟', 'Cost & P95 Latency'),
+      value: formatUsd(s?.totalCostUsd),
+      delta: formatLatency(s?.p95LatencyMs),
+      trend: 'flat',
+      hint: `Avg ${formatLatency(s?.avgLatencyMs)} · RPM ${(s?.avgRpm || 0).toFixed(1)}`,
+      icon: 'i-lucide-dollar-sign',
+      sparkline: points.value.map(p => p.costUsd),
+      sparklineColor: 'neutral'
+    }
+  ]
+})
+
 const tokenChartData = computed(() =>
   points.value.map(p => ({
-    time: new Date(p.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', month: 'numeric', day: 'numeric' }),
-    inputTokens: p.inputTokens,
+    time: formatBucketLabel(p.timestamp),
     cachedTokens: p.cachedTokens,
+    inputTokens: p.inputTokens,
     outputTokens: p.outputTokens
   }))
 )
 
 const throughputChartData = computed(() =>
   points.value.map(p => ({
-    time: new Date(p.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', month: 'numeric', day: 'numeric' }),
+    time: formatBucketLabel(p.timestamp),
     rpm: Number(p.rpm.toFixed(2)),
     rateLimited429: p.rateLimited429,
     errorRequests: p.errorRequests
@@ -71,15 +159,85 @@ const throughputChartData = computed(() =>
 )
 
 const tokenCategories = computed(() => [
-  { key: 'cachedTokens' as const, label: 'cached_tokens', color: '#10b981' },
-  { key: 'inputTokens' as const, label: 'input_tokens', color: '#0ea5e9' },
-  { key: 'outputTokens' as const, label: 'output_tokens', color: '#f59e0b' }
+  { key: 'cachedTokens' as const, label: 'cached_tokens', color: 'success' },
+  { key: 'inputTokens' as const, label: 'input_tokens', color: 'primary' },
+  { key: 'outputTokens' as const, label: 'output_tokens', color: 'warning' }
 ])
 
 const throughputCategories = computed(() => [
-  { key: 'rpm' as const, label: 'RPM', color: '#0ea5e9' },
-  { key: 'rateLimited429' as const, label: '429 Rate Limited', color: '#f59e0b' },
-  { key: 'errorRequests' as const, label: text('失败请求', 'Errors'), color: '#ef4444' }
+  { key: 'rpm' as const, label: 'RPM', color: 'primary' },
+  { key: 'rateLimited429' as const, label: '429 Rate Limited', color: 'warning' },
+  { key: 'errorRequests' as const, label: text('失败请求', 'Errors'), color: 'error' }
+])
+
+const topKeyBreakdown = computed(() =>
+  (overview.value?.topKeys || []).slice(0, 6).map(r => ({ label: r.label, value: r.totalTokens, color: 'var(--ui-primary)' }))
+)
+
+const modelBreakdown = computed(() =>
+  (overview.value?.modelDistribution || []).slice(0, 6).map(r => ({ label: r.label, value: r.requests, color: 'var(--ui-info)' }))
+)
+
+const teamBreakdown = computed(() =>
+  (overview.value?.teamDistribution || []).slice(0, 6).map(r => ({ label: r.label, value: r.totalTokens, color: 'var(--ui-success)' }))
+)
+
+// VResourceTable for Breakdown Table View
+const filteredBreakdown = computed(() => {
+  const q = breakdownSearch.value.trim().toLowerCase()
+  if (!q) return breakdown.value
+  return breakdown.value.filter(r =>
+    r.label.toLowerCase().includes(q)
+    || (r.subLabel || '').toLowerCase().includes(q)
+  )
+})
+
+const breakdownFields = [
+  makeFieldMeta('label', 'string'),
+  makeFieldMeta('requests', 'number'),
+  makeFieldMeta('successRequests', 'number'),
+  makeFieldMeta('errorRequests', 'number'),
+  makeFieldMeta('rateLimited429', 'number'),
+  makeFieldMeta('inputTokens', 'number'),
+  makeFieldMeta('cachedTokens', 'number'),
+  makeFieldMeta('outputTokens', 'number'),
+  makeFieldMeta('cacheHitRate', 'number'),
+  makeFieldMeta('costUsd', 'number'),
+  makeFieldMeta('avgLatencyMs', 'number')
+]
+
+const breakdownSource = createCloseAiLocalSource<UsageBreakdownRowDTO>({
+  resource: 'closeai-usage-breakdown',
+  rows: filteredBreakdown,
+  fields: breakdownFields,
+  actions: { create: false, edit: false, delete: false, export: true }
+})
+
+const breakdownColumns = computed<TableColumn<UsageBreakdownRowDTO>[]>(() => [
+  {
+    accessorKey: 'label',
+    header: groupBy.value === 'key'
+      ? text('Virtual Key', 'Virtual Key')
+      : groupBy.value === 'team'
+        ? text('团队', 'Team')
+        : text('模型', 'Model'),
+    size: 220
+  },
+  { accessorKey: 'requests', header: text('请求数', 'Reqs'), size: 100 },
+  { accessorKey: 'successRequests', header: text('成功 / 失败', 'OK / Err'), size: 120 },
+  { accessorKey: 'rateLimited429', header: '429', size: 80 },
+  { accessorKey: 'inputTokens', header: 'input_tokens', size: 130 },
+  { accessorKey: 'cachedTokens', header: 'cached_tokens', size: 130 },
+  { accessorKey: 'outputTokens', header: 'output_tokens', size: 130 },
+  { accessorKey: 'cacheHitRate', header: text('缓存命中率', 'Cache Hit'), size: 110 },
+  { accessorKey: 'costUsd', header: text('费用', 'Cost'), size: 110 },
+  { accessorKey: 'avgLatencyMs', header: text('平均延迟', 'Avg Latency'), size: 110 }
+])
+
+const groupByTabs = computed(() => [
+  { value: 'key', label: text('按 Virtual Key', 'By Virtual Key'), icon: 'i-lucide-key-round' },
+  { value: 'team', label: text('按团队', 'By Team'), icon: 'i-lucide-users' },
+  { value: 'model', label: text('按模型', 'By Model'), icon: 'i-lucide-cpu' }
 ])
 
 async function loadMeta() {
@@ -106,11 +264,12 @@ async function loadData() {
     const [ov, ts, bd] = await Promise.all([
       api.getUsageOverview(common),
       api.getUsageTimeseries({ ...common, interval: interval.value }),
-      api.getUsageBreakdown({ ...common, groupBy: groupBy.value, limit: 100 })
+      api.getUsageBreakdown({ ...common, groupBy: groupBy.value, limit: 200 })
     ])
     overview.value = ov
     points.value = ts.points || []
     breakdown.value = bd.items || []
+    await breakdownTableRef.value?.refresh(true)
   } catch (err) {
     toast.add({ title: extractErrorMessage(err), color: 'error' })
   } finally {
@@ -125,6 +284,22 @@ watch(rangePreset, (r) => {
   void loadData()
 })
 
+watch(groupBy, () => {
+  void loadData()
+})
+
+watch(breakdownSearch, () => {
+  if (activeView.value === 'breakdown') {
+    void breakdownTableRef.value?.refresh()
+  }
+})
+
+watch(activeView, (view) => {
+  if (view === 'breakdown') {
+    void nextTick(() => breakdownTableRef.value?.refresh(true))
+  }
+})
+
 onMounted(async () => {
   await loadMeta()
   await loadData()
@@ -132,158 +307,305 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-    <VPageToolbar>
-      <template #leading>
-        <div class="flex items-center gap-2.5">
-          <UIcon name="i-lucide-bar-chart-3" class="size-4 text-primary" />
-          <span class="text-sm font-semibold">{{ text('多维用量与 Token 缓存监控', 'Usage & Token Cache Analytics') }}</span>
-        </div>
-      </template>
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-default">
+    <VPageToolbar :items="viewNavItems" wrap>
       <template #right>
-        <UButton size="xs" color="primary" icon="i-lucide-refresh-cw" :loading="loading" :label="text('刷新', 'Refresh')" @click="loadData" />
+        <USelect
+          v-model="rangePreset"
+          size="xs"
+          color="neutral"
+          variant="soft"
+          icon="i-lucide-calendar-days"
+          :items="[
+            { label: text('近 1 小时', 'Last 1h'), value: '1h' },
+            { label: text('近 24 小时', 'Last 24h'), value: '24h' },
+            { label: text('近 7 天', 'Last 7d'), value: '7d' },
+            { label: text('近 30 天', 'Last 30d'), value: '30d' }
+          ]"
+          class="w-28"
+        />
+        <USelect
+          v-model="interval"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          :items="[
+            { label: '1m', value: '1m' },
+            { label: '5m', value: '5m' },
+            { label: '15m', value: '15m' },
+            { label: '1h', value: '1h' },
+            { label: '1d', value: '1d' }
+          ]"
+          class="w-20"
+          @update:model-value="loadData"
+        />
+        <USelect
+          v-model="filterTeamId"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          :items="teamOptions"
+          class="hidden w-40 md:block"
+          @update:model-value="loadData"
+        />
+        <USelect
+          v-model="filterKeyId"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          :items="keyOptions"
+          class="hidden w-44 lg:block"
+          @update:model-value="loadData"
+        />
+        <UInput
+          v-model="filterModel"
+          size="xs"
+          icon="i-lucide-cpu"
+          :placeholder="text('模型过滤...', 'Model...')"
+          class="hidden w-36 xl:block"
+          @keyup.enter="loadData"
+        />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-refresh-cw"
+          :loading="loading"
+          :label="text('刷新', 'Refresh')"
+          @click="loadData"
+        />
       </template>
     </VPageToolbar>
 
-    <VScrollArea class="min-h-0 flex-1" :enable-horizontal="false">
-      <div class="space-y-4 p-4">
-        <!-- Filters -->
-        <div class="flex flex-wrap items-center gap-2">
-          <USelect
-            v-model="rangePreset"
-            size="sm"
-            :items="[
-              { label: text('近 1 小时', 'Last 1h'), value: '1h' },
-              { label: text('近 24 小时', 'Last 24h'), value: '24h' },
-              { label: text('近 7 天', 'Last 7d'), value: '7d' },
-              { label: text('近 30 天', 'Last 30d'), value: '30d' }
-            ]"
-            class="w-32"
-          />
-          <USelect
-            v-model="interval"
-            size="sm"
-            :items="[
-              { label: '1m', value: '1m' },
-              { label: '5m', value: '5m' },
-              { label: '15m', value: '15m' },
-              { label: '1h', value: '1h' },
-              { label: '1d', value: '1d' }
-            ]"
-            class="w-24"
-            @update:model-value="loadData"
-          />
-          <USelect v-model="filterTeamId" size="sm" :items="teamOptions" class="w-48" @update:model-value="loadData" />
-          <USelect v-model="filterKeyId" size="sm" :items="keyOptions" class="w-48" @update:model-value="loadData" />
-          <UInput v-model="filterModel" size="sm" :placeholder="text('按模型筛选...', 'Filter by model...')" class="w-44" @keyup.enter="loadData" />
-          <UButton size="sm" color="primary" variant="soft" :label="text('应用筛选', 'Apply')" @click="loadData" />
-        </div>
+    <!-- View 1: Trends & Distribution Analytics -->
+    <VScrollArea
+      v-if="activeView === 'trends'"
+      class="min-h-0 flex-1"
+      viewport-class="bg-muted/25 dark:bg-default [&>div]:!flex [&>div]:min-h-full [&>div]:flex-col"
+      :enable-horizontal="false"
+    >
+      <div class="dashboard-page flex-1">
+        <!-- Explicit 3-Bucket Token KPI Strip -->
+        <VKpiStrip
+          :items="kpiItems"
+          :columns="5"
+          :loading="loading && !overview"
+        />
 
-        <!-- Explicit 3-Bucket Token Split Summary -->
-        <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-          <VStatCard :label="text('新增输入 (input_tokens)', 'Input Tokens')" :value="formatTokens(overview?.summary.inputTokens)" icon="i-lucide-arrow-up-right" />
-          <VStatCard :label="text('缓存命中 (cached_tokens)', 'Cached Tokens')" :value="formatTokens(overview?.summary.cachedTokens)" :description="`${text('命中率', 'Hit')} ${formatPercent(overview?.summary.cacheHitRate)}`" icon="i-lucide-zap" />
-          <VStatCard :label="text('模型输出 (output_tokens)', 'Output Tokens')" :value="formatTokens(overview?.summary.outputTokens)" icon="i-lucide-arrow-down-left" />
-          <VStatCard :label="text('总请求 / 成功', 'Requests / OK')" :value="`${overview?.summary.totalRequests || 0} / ${overview?.summary.successRequests || 0}`" :description="`429: ${overview?.summary.rateLimited429Requests || 0}`" icon="i-lucide-activity" />
-          <VStatCard :label="text('总费用 (USD)', 'Total Cost')" :value="formatUsd(overview?.summary.totalCostUsd)" icon="i-lucide-dollar-sign" />
-          <VStatCard :label="text('平均 / P95 延迟', 'Avg / P95 Latency')" :value="`${formatLatency(overview?.summary.avgLatencyMs)} / ${formatLatency(overview?.summary.p95LatencyMs)}`" icon="i-lucide-clock" />
-        </div>
-
-        <!-- Charts -->
-        <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <!-- Primary Time-Series Charts -->
+        <div class="grid gap-5 xl:grid-cols-2">
           <VAnalyticsPanel
-            :title="text('分时 Token 拆分（input / cached / output）', 'Token Breakdown Over Time')"
-            :description="text('精准区分缓存命中 Token 与新增输入/输出 Token', 'Distinguish cached prompt tokens from uncached input & output')"
+            :title="text('分时 Token 拆解（cached / input / output）', 'Token Breakdown Over Time')"
+            :description="text('精确区分缓存读取 Token 与新增输入/输出，验证长上下文缓存成本收益。', 'Separate cached read tokens from uncached input & output.')"
           >
-            <UChart
-              v-if="tokenChartData.length"
-              type="bar"
-              :data="tokenChartData"
-              index="time"
-              :categories="tokenCategories"
-              stacked
-              :height="250"
-              :format="formatTokens"
-            />
-            <UEmpty v-else icon="i-lucide-bar-chart-3" :title="text('暂无分时数据', 'No time-series data')" />
-          </VAnalyticsPanel>
+            <template #actions>
+              <UToggleGroup
+                :model-value="tokenChartType"
+                :items="[
+                  { value: 'bar', icon: 'i-lucide-chart-column', label: text('柱状', 'Bar') },
+                  { value: 'area', icon: 'i-lucide-chart-area', label: text('面积', 'Area') },
+                  { value: 'line', icon: 'i-lucide-chart-line', label: text('折线', 'Line') }
+                ]"
+                size="xs"
+                color="neutral"
+                active-color="neutral"
+                active-variant="outline"
+                class="gap-0.5 rounded-md bg-muted p-0.5"
+                @update:model-value="(v) => { if (v === 'bar' || v === 'area' || v === 'line') tokenChartType = v }"
+              />
+              <USwitch v-if="tokenChartType !== 'line'" v-model="tokenStacked" size="xs" :label="text('堆叠', 'Stack')" />
+            </template>
 
-          <VAnalyticsPanel
-            :title="text('RPM 吞吐与 429 限流 / 错误趋势', 'RPM Throughput, 429 Rate Limits & Errors')"
-            :description="text('实时监控突发限流与异常波动', 'Track throughput spikes, 429 rejections, and errors')"
-          >
-            <UChart
-              v-if="throughputChartData.length"
-              type="line"
-              :data="throughputChartData"
-              index="time"
-              :categories="throughputCategories"
-              curve="monotone"
-              points
-              :height="250"
-            />
-            <UEmpty v-else icon="i-lucide-line-chart" :title="text('暂无吞吐数据', 'No throughput data')" />
-          </VAnalyticsPanel>
-        </div>
-
-        <!-- Multi-Dimensional Breakdown Table -->
-        <UCard :ui="{ body: 'p-0' }">
-          <template #header>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-sm font-semibold">{{ text('多维用量明细排行', 'Multi-Dimensional Usage Breakdown') }}</span>
-              <UTabs v-model="groupBy" :items="groupTabs" size="xs" variant="pill" :content="false" @update:model-value="loadData" />
+            <div class="px-5 pt-3 pb-5 sm:px-6">
+              <UChart
+                v-if="tokenChartData.length"
+                :type="tokenChartType"
+                :data="tokenChartData"
+                index="time"
+                :categories="tokenCategories"
+                :stacked="tokenStacked"
+                curve="monotone"
+                :height="280"
+                class="usage-chart"
+                :format="formatTokens"
+              />
+              <div v-else class="py-12">
+                <UEmpty icon="i-lucide-bar-chart-3" :title="text('暂无分时 Token 数据', 'No token time-series data')" />
+              </div>
             </div>
-          </template>
-          <div v-if="!breakdown.length && !loading" class="p-8">
-            <UEmpty icon="i-lucide-table" :title="text('所选条件下暂无统计记录', 'No breakdown data in this range')" />
-          </div>
-          <div v-else class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead class="border-b border-default bg-elevated/50 text-muted">
-                <tr>
-                  <th class="px-4 py-2.5 font-medium">{{ text('维度对象', 'Dimension') }}</th>
-                  <th class="px-3 py-2.5 font-medium text-right">{{ text('请求数', 'Reqs') }}</th>
-                  <th class="px-3 py-2.5 font-medium text-right">{{ text('成功 / 失败', 'OK / Err') }}</th>
-                  <th class="px-3 py-2.5 font-medium text-right">429</th>
-                  <th class="px-3 py-2.5 font-medium text-right">input_tokens</th>
-                  <th class="px-3 py-2.5 font-medium text-right">cached_tokens</th>
-                  <th class="px-3 py-2.5 font-medium text-right">output_tokens</th>
-                  <th class="px-3 py-2.5 font-medium text-right">{{ text('缓存命中率', 'Cache Hit') }}</th>
-                  <th class="px-3 py-2.5 font-medium text-right">{{ text('费用', 'Cost') }}</th>
-                  <th class="px-3 py-2.5 font-medium text-right">{{ text('平均延迟', 'Avg Latency') }}</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-default">
-                <tr v-for="row in breakdown" :key="row.key" class="hover:bg-elevated/40">
-                  <td class="px-4 py-2.5">
-                    <div class="font-medium">{{ row.label }}</div>
-                    <div v-if="row.subLabel" class="text-[11px] text-muted">{{ row.subLabel }}</div>
-                  </td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums">{{ row.requests.toLocaleString() }}</td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums">
-                    <span class="text-success">{{ row.successRequests }}</span>
-                    <span class="text-muted"> / </span>
-                    <span :class="row.errorRequests > 0 ? 'text-error' : 'text-muted'">{{ row.errorRequests }}</span>
-                  </td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums" :class="row.rateLimited429 > 0 ? 'font-semibold text-warning' : 'text-muted'">
-                    {{ row.rateLimited429 }}
-                  </td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums">{{ row.inputTokens.toLocaleString() }}</td>
-                  <td class="px-3 py-2.5 text-right font-mono text-success tabular-nums">{{ row.cachedTokens.toLocaleString() }}</td>
-                  <td class="px-3 py-2.5 text-right font-mono text-primary tabular-nums">{{ row.outputTokens.toLocaleString() }}</td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums">
-                    <UBadge :color="row.cacheHitRate >= 0.7 ? 'success' : 'neutral'" variant="subtle" size="xs">
-                      {{ formatPercent(row.cacheHitRate) }}
-                    </UBadge>
-                  </td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums">{{ formatUsd(row.costUsd) }}</td>
-                  <td class="px-3 py-2.5 text-right font-mono tabular-nums">{{ formatLatency(row.avgLatencyMs) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </UCard>
+          </VAnalyticsPanel>
+
+          <VAnalyticsPanel
+            :title="text('RPM 吞吐与 429 限流 / 错误波动', 'RPM Throughput, 429 & Errors')"
+            :description="text('监控各时段请求吞吐峰值、限流触发次数与上游失败趋势。', 'Monitor request throughput spikes, 429 rejections & upstream errors.')"
+          >
+            <div class="px-5 pt-3 pb-5 sm:px-6">
+              <UChart
+                v-if="throughputChartData.length"
+                type="line"
+                :data="throughputChartData"
+                index="time"
+                :categories="throughputCategories"
+                curve="monotone"
+                points
+                :height="280"
+                class="usage-chart"
+              />
+              <div v-else class="py-12">
+                <UEmpty icon="i-lucide-line-chart" :title="text('暂无吞吐趋势数据', 'No throughput data')" />
+              </div>
+            </div>
+          </VAnalyticsPanel>
+        </div>
+
+        <!-- 3-Column Distribution Breakdown Panels -->
+        <div class="grid gap-5 lg:grid-cols-3">
+          <VAnalyticsPanel :title="text('TOP Virtual Keys (Tokens)', 'Top Virtual Keys (Tokens)')">
+            <template #actions>
+              <UButton size="xs" color="neutral" variant="ghost" :label="text('查看明细表', 'Table')" @click="groupBy = 'key'; activeView = 'breakdown'" />
+            </template>
+            <div class="px-5 pt-2 pb-5 sm:px-6">
+              <VBreakdownList
+                v-if="topKeyBreakdown.length"
+                :items="topKeyBreakdown"
+                :format="formatTokens"
+                :label="text('TOP Key 消耗', 'Top keys')"
+              />
+              <p v-else class="py-8 text-center text-xs text-muted">{{ text('暂无数据', 'No data') }}</p>
+            </div>
+          </VAnalyticsPanel>
+
+          <VAnalyticsPanel :title="text('模型调用分布 (Requests)', 'Model Distribution (Requests)')">
+            <template #actions>
+              <UButton size="xs" color="neutral" variant="ghost" :label="text('查看明细表', 'Table')" @click="groupBy = 'model'; activeView = 'breakdown'" />
+            </template>
+            <div class="px-5 pt-2 pb-5 sm:px-6">
+              <VBreakdownList
+                v-if="modelBreakdown.length"
+                :items="modelBreakdown"
+                :format="v => v.toLocaleString()"
+                :label="text('模型分布', 'Model share')"
+              />
+              <p v-else class="py-8 text-center text-xs text-muted">{{ text('暂无数据', 'No data') }}</p>
+            </div>
+          </VAnalyticsPanel>
+
+          <VAnalyticsPanel :title="text('团队算力分布 (Tokens)', 'Team Consumption (Tokens)')">
+            <template #actions>
+              <UButton size="xs" color="neutral" variant="ghost" :label="text('查看明细表', 'Table')" @click="groupBy = 'team'; activeView = 'breakdown'" />
+            </template>
+            <div class="px-5 pt-2 pb-5 sm:px-6">
+              <VBreakdownList
+                v-if="teamBreakdown.length"
+                :items="teamBreakdown"
+                :format="formatTokens"
+                :label="text('团队消耗', 'Team share')"
+              />
+              <p v-else class="py-8 text-center text-xs text-muted">{{ text('暂无数据', 'No data') }}</p>
+            </div>
+          </VAnalyticsPanel>
+        </div>
       </div>
     </VScrollArea>
+
+    <!-- View 2: Full-Height VResourceTable Breakdown -->
+    <div v-else class="flex min-h-0 flex-1 flex-col overflow-hidden bg-default">
+      <VResourceTable
+        ref="breakdownTableRef"
+        :source="breakdownSource"
+        :columns="breakdownColumns"
+        :title="text('多维用量明细排行', 'Usage Breakdown')"
+        settings-key="closeai:usage-breakdown"
+        row-key="key"
+        :search-fields="['label']"
+        :selectable="false"
+        hide-actions
+        read-only
+        :default-page-size="20"
+        fill
+      >
+        <template #quick-filters>
+          <VQuickFilterBar
+            v-model:active-tab="groupBy"
+            v-model:search="breakdownSearch"
+            :tabs="groupByTabs"
+            searchable
+            :search-placeholder="text('过滤 Key / 团队 / 模型名称...', 'Filter dimension...')"
+          />
+        </template>
+
+        <template #label-cell="{ row }">
+          <div class="min-w-0">
+            <div class="truncate font-medium text-highlighted">{{ row.original.label }}</div>
+            <div v-if="row.original.subLabel" class="truncate text-xs text-muted">{{ row.original.subLabel }}</div>
+          </div>
+        </template>
+
+        <template #requests-cell="{ row }">
+          <span class="font-mono text-xs tabular-nums text-highlighted">{{ row.original.requests.toLocaleString() }}</span>
+        </template>
+
+        <template #successRequests-cell="{ row }">
+          <span class="font-mono text-xs tabular-nums">
+            <span class="text-success">{{ row.original.successRequests }}</span>
+            <span class="text-dimmed"> / </span>
+            <span :class="row.original.errorRequests > 0 ? 'font-semibold text-error' : 'text-muted'">{{ row.original.errorRequests }}</span>
+          </span>
+        </template>
+
+        <template #rateLimited429-cell="{ row }">
+          <span class="font-mono text-xs tabular-nums" :class="row.original.rateLimited429 > 0 ? 'font-semibold text-warning' : 'text-muted'">
+            {{ row.original.rateLimited429 }}
+          </span>
+        </template>
+
+        <template #inputTokens-cell="{ row }">
+          <span class="font-mono text-xs tabular-nums">{{ row.original.inputTokens.toLocaleString() }}</span>
+        </template>
+
+        <template #cachedTokens-cell="{ row }">
+          <span class="font-mono text-xs text-success tabular-nums">{{ row.original.cachedTokens.toLocaleString() }}</span>
+        </template>
+
+        <template #outputTokens-cell="{ row }">
+          <span class="font-mono text-xs text-primary tabular-nums">{{ row.original.outputTokens.toLocaleString() }}</span>
+        </template>
+
+        <template #cacheHitRate-cell="{ row }">
+          <VTableCellBadge
+            :color="row.original.cacheHitRate >= 0.7 ? 'success' : 'neutral'"
+            variant="subtle"
+            :label="formatPercent(row.original.cacheHitRate)"
+          />
+        </template>
+
+        <template #costUsd-cell="{ row }">
+          <span class="font-mono text-xs font-medium text-highlighted tabular-nums">{{ formatUsd(row.original.costUsd) }}</span>
+        </template>
+
+        <template #avgLatencyMs-cell="{ row }">
+          <span class="font-mono text-xs text-muted tabular-nums">{{ formatLatency(row.original.avgLatencyMs) }}</span>
+        </template>
+      </VResourceTable>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.usage-chart :deep(.ts-chart__grid) {
+  stroke: var(--ui-border);
+  stroke-dasharray: 3 4;
+}
+
+.usage-chart :deep(.ts-chart__axes line),
+.usage-chart :deep(.ts-chart__rule-y) {
+  visibility: hidden;
+}
+
+.usage-chart :deep(.ts-chart__axes text) {
+  fill: var(--ui-text-muted);
+  opacity: 1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+</style>
