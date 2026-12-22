@@ -96,7 +96,12 @@ func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret stri
 		return e
 	}
 	path += "/keys"
-	var result struct{ Keys []Remote }
+	var result struct {
+		Keys []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"keys"`
+	}
 	if e = a.call(c, "GET", path, nil, &result); e != nil {
 		return e
 	}
