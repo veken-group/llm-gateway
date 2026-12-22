@@ -28,9 +28,21 @@ func New(n GatewayNode, pass string) GatewayAdapter {
 
 var client = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-type status int
+type statusError struct {
+	code int
+	body string
+}
 
-func (s status) Error() string { return fmt.Sprintf("Bifrost HTTP %d", s) }
+func (s statusError) Error() string {
+	if s.body != "" {
+		return fmt.Sprintf("Bifrost HTTP %d: %s", s.code, s.body)
+	}
+	return fmt.Sprintf("Bifrost HTTP %d", s.code)
+}
+func isStatus(err error, code int) bool {
+	var s statusError
+	return errors.As(err, &s) && s.code == code
+}
 func (a *BifrostAdapter) call(c context.Context, m, path string, in, out any) error {
 	var buf bytes.Buffer
 	if in != nil {
@@ -52,7 +64,9 @@ func (a *BifrostAdapter) call(c context.Context, m, path string, in, out any) er
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return status(res.StatusCode)
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(http.MaxBytesReader(nil, res.Body, 512))
+		return statusError{code: res.StatusCode, body: strings.TrimSpace(raw.String())}
 	}
 	if out != nil {
 		if json.NewDecoder(res.Body).Decode(out) != nil {
@@ -89,7 +103,7 @@ func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret stri
 		body["custom_provider_config"] = M{"base_provider_type": p.BaseProviderType, "is_key_less": false}
 	}
 	e := a.call(c, "POST", "/api/providers", body, nil)
-	if e == status(409) {
+	if isStatus(e, 409) {
 		e = a.call(c, "PUT", path, body, nil)
 	}
 	if e != nil {
@@ -154,13 +168,13 @@ func (a *BifrostAdapter) SyncTeam(c context.Context, t Team, id string) (string,
 	limits(b, t.BudgetUsd, t.BudgetResetDuration, t.TpmLimit, t.RpmLimit)
 	update := func(id string) error { return a.call(c, "PUT", teams+"/"+url.PathEscape(id), b, nil) }
 	if id != "" {
-		if e := update(id); e != status(404) {
+		if e := update(id); !isStatus(e, 404) {
 			return id, e
 		}
 	}
 	var v struct{ Team Remote }
 	e := a.call(c, "POST", teams, b, &v)
-	if e == status(409) {
+	if isStatus(e, 409) {
 		list, err := a.ListTeams(c)
 		if err != nil {
 			return "", err
@@ -179,6 +193,7 @@ func (a *BifrostAdapter) SyncTeam(c context.Context, t Team, id string) (string,
 func body(p Policy) M {
 	k := p.Key
 	groups := map[string][]string{}
+	seen := map[string]map[string]bool{}
 	names := []string{}
 	for _, full := range p.Models {
 		n, m, ok := strings.Cut(full, "/")
@@ -187,7 +202,13 @@ func body(p Policy) M {
 		}
 		if groups[n] == nil {
 			names = append(names, n)
+			seen[n] = map[string]bool{}
 		}
+		low := strings.ToLower(m)
+		if seen[n][low] {
+			continue
+		}
+		seen[n][low] = true
 		groups[n] = append(groups[n], m)
 	}
 	sort.Strings(names)
@@ -222,14 +243,14 @@ func (a *BifrostAdapter) RotateVirtualKey(c context.Context, id string) (Remote,
 }
 func (a *BifrostAdapter) UpdateVirtualKey(c context.Context, id string, p Policy) error {
 	e := a.call(c, "PUT", keys+"/"+url.PathEscape(id), body(p), nil)
-	if e == status(404) {
+	if isStatus(e, 404) {
 		return ErrMissing
 	}
 	return e
 }
 func (a *BifrostAdapter) DeleteVirtualKey(c context.Context, id string) error {
 	e := a.call(c, "DELETE", keys+"/"+url.PathEscape(id), nil, nil)
-	if e == status(404) {
+	if isStatus(e, 404) {
 		return nil
 	}
 	return e

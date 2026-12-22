@@ -74,7 +74,7 @@ func TestContract(t *testing.T) {
 	if id, e := a.SyncTeam(ctx, Team{Name: "Team"}, ""); e != nil || id != "t" {
 		t.Fatal(id, e)
 	}
-	if v, e := a.CreateVirtualKey(ctx, adapter.Policy{Models: []string{"up/a", "up/b"}}); e != nil || v.Value != "sk-bf-new" {
+	if v, e := a.CreateVirtualKey(ctx, adapter.Policy{Models: []string{"up/a", "up/A", "up/b"}}); e != nil || v.Value != "sk-bf-new" {
 		t.Fatal(e)
 	}
 	if e := a.UpdateVirtualKey(ctx, "id", adapter.Policy{}); e != nil {
