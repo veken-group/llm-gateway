@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # --- Builder: static Go binary ------------------------------------------------
 FROM golang:1.26.12-alpine AS builder
 

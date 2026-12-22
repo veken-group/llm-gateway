@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # --- Builder: Nuxt 4 static generation (ssr: false) ---------------------------
 FROM node:24-alpine AS builder
 
