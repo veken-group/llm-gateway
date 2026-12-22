@@ -22,6 +22,8 @@ frontend/dist/
 
 # Logs & temporary files
 *.log
+*.pyc
+__pycache__/
 .DS_Store
 Thumbs.db
 deploy/data/
