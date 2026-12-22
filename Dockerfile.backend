@@ -4,10 +4,12 @@
 FROM golang:1.26.12-alpine AS builder
 
 # github.com/ronannnn/infra v1.9.0 targets Go 1.26's encoding/json/v2 experiment.
+ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOEXPERIMENT=jsonv2 \
     CGO_ENABLED=0 \
     GOOS=linux \
-    GOWORK=off
+    GOWORK=off \
+    GOPROXY=${GOPROXY}
 
 WORKDIR /src
 

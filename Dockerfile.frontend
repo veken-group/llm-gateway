@@ -3,6 +3,7 @@
 # --- Builder: Nuxt 4 static generation (ssr: false) ---------------------------
 FROM node:24-alpine AS builder
 
+ARG NPM_REGISTRY=
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     CI=true
 
@@ -12,7 +13,8 @@ WORKDIR /app
 
 # Cache dependency installation before copying application sources.
 COPY frontend/package.json frontend/pnpm-lock.yaml* frontend/pnpm-workspace.yaml* ./
-RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --ignore-scripts; else pnpm install --ignore-scripts; fi
+RUN if [ -n "$NPM_REGISTRY" ]; then export COREPACK_NPM_REGISTRY="$NPM_REGISTRY"; pnpm config set registry "$NPM_REGISTRY"; fi \
+    && if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --ignore-scripts; else pnpm install --ignore-scripts; fi
 
 COPY frontend/ ./
 RUN pnpm exec nuxt prepare && pnpm run generate
