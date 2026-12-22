@@ -12,11 +12,27 @@ import (
 type Gateway struct {
 	sync.Mutex
 	Policies map[string]Policy
+	Aliases  map[string]map[string]string
 	Err      error
 }
 
-func (g *Gateway) HealthCheck(context.Context) (string, error)          { return "mock", g.Err }
-func (g *Gateway) SyncProvider(context.Context, Provider, string) error { return g.Err }
+func (g *Gateway) HealthCheck(context.Context) (string, error) { return "mock", g.Err }
+func (g *Gateway) SyncProvider(_ context.Context, p Provider, _ string, aliases map[string]string) error {
+	g.Lock()
+	defer g.Unlock()
+	if g.Err != nil {
+		return g.Err
+	}
+	if g.Aliases == nil {
+		g.Aliases = map[string]map[string]string{}
+	}
+	cp := map[string]string{}
+	for k, v := range aliases {
+		cp[k] = v
+	}
+	g.Aliases[p.Name] = cp
+	return nil
+}
 func (g *Gateway) SyncTeam(_ context.Context, t Team, _ string) (string, error) {
 	return fmt.Sprint(t.Id), g.Err
 }

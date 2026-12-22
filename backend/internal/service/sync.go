@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -71,7 +72,13 @@ func (s *Service) push(d *gorm.DB, n GatewayNode, r string, id int64, rotate boo
 		p := one[Provider](d, id)
 		secret, e := s.Box.Decrypt(p.ApiKeyEnc)
 		check(e)
-		return "", a.SyncProvider(ctx, p, secret)
+		aliases := map[string]string{}
+		for _, m := range all[Model](d.Where("provider_id=? AND is_active", id).Order("id")) {
+			if u := strings.TrimSpace(m.UpstreamModel); u != "" && u != m.ModelKey {
+				aliases[m.ModelKey] = u
+			}
+		}
+		return "", a.SyncProvider(ctx, p, secret, aliases)
 	case "teams":
 		_, e := s.team(d, n, a, id, true)
 		return "", e

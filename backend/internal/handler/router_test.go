@@ -125,6 +125,23 @@ func exercise(t *testing.T, d *gorm.DB) {
 	for _, m := range []string{"a", "b", "c"} {
 		post("models", fmt.Sprintf(`{"providerId":1,"modelKey":%q,"displayName":%q}`, m, m))
 	}
+	aliasModel := post("models", `{"providerId":1,"modelKey":"auto","displayName":"auto","upstreamModel":"a"}`)
+	if g.Aliases["up"]["auto"] != "a" {
+		t.Fatalf("expected alias auto->a, got %#v", g.Aliases["up"])
+	}
+	aliasID := fmt.Sprintf("%.0f", aliasModel["id"].(float64))
+	put("models/"+aliasID, `{"isActive":false}`)
+	if len(g.Aliases["up"]) != 0 {
+		t.Fatalf("expected disabled alias cleared, got %#v", g.Aliases["up"])
+	}
+	put("models/"+aliasID, `{"isActive":true,"upstreamModel":"b"}`)
+	if g.Aliases["up"]["auto"] != "b" {
+		t.Fatalf("expected updated alias auto->b, got %#v", g.Aliases["up"])
+	}
+	call("DELETE", "models/"+aliasID, "", 200)
+	if len(g.Aliases["up"]) != 0 {
+		t.Fatalf("expected deleted alias cleared, got %#v", g.Aliases["up"])
+	}
 	post("packages", `{"name":"p","code":"p","modelIds":[1,2]}`)
 	post("packages", `{"name":"q","code":"q","modelIds":[3]}`)
 	post("teams", `{"name":"t","code":"t","packageIds":[1]}`)

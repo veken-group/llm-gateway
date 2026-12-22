@@ -20,7 +20,7 @@ type Policy struct {
 }
 type GatewayAdapter interface {
 	HealthCheck(context.Context) (string, error)
-	SyncProvider(context.Context, Provider, string) error
+	SyncProvider(context.Context, Provider, string, map[string]string) error
 	SyncTeam(context.Context, Team, string) (string, error)
 	CreateVirtualKey(context.Context, Policy) (Remote, error)
 	UpdateVirtualKey(context.Context, string, Policy) error

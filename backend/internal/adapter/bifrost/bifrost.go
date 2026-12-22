@@ -88,7 +88,7 @@ func (a *BifrostAdapter) HealthCheck(c context.Context) (string, error) {
 	}
 	return v.Version, nil
 }
-func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret string) error {
+func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret string, aliases map[string]string) error {
 	path := "/api/providers/" + url.PathEscape(p.Name)
 	network := M{"default_request_timeout_in_seconds": 60, "max_retries": 1, "allow_private_network": p.AllowPrivateNetwork}
 	if p.BaseUrl != "" {
@@ -124,7 +124,10 @@ func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret stri
 		return e
 	}
 	keyName := p.Name + "-primary-key"
-	key := M{"name": keyName, "value": secret, "models": []string{"*"}, "weight": 1.0, "enabled": true}
+	if aliases == nil {
+		aliases = map[string]string{}
+	}
+	key := M{"name": keyName, "value": secret, "models": []string{"*"}, "aliases": aliases, "weight": 1.0, "enabled": true}
 	for _, k := range result.Keys {
 		if (k.Name == keyName || k.Name == "primary-key") && k.ID != "" {
 			return a.call(c, "PUT", path+"/"+url.PathEscape(k.ID), key, nil)

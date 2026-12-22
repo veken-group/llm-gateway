@@ -43,13 +43,15 @@ func TestContract(t *testing.T) {
 		case "GET /api/providers/rr/keys":
 			fmt.Fprint(w, `{"keys":[]}`)
 		case "POST /api/providers/rr/keys":
-			if b["name"] != "rr-primary-key" {
+			aliases, ok := b["aliases"].(M)
+			if b["name"] != "rr-primary-key" || !ok || len(aliases) != 0 {
 				t.Error(b)
 			}
 		case "GET /api/providers/up/keys":
 			fmt.Fprint(w, `{"keys":[{"id":"k","name":"up-primary-key","value":{"value":"redacted","from_env":false}}]}`)
 		case "PUT /api/providers/up/keys/k":
-			if b["name"] != "up-primary-key" || fmt.Sprint(b["models"]) != "[*]" || b["weight"] != 1.0 || b["enabled"] != true {
+			aliases, ok := b["aliases"].(M)
+			if b["name"] != "up-primary-key" || fmt.Sprint(b["models"]) != "[*]" || b["weight"] != 1.0 || b["enabled"] != true || !ok || aliases["auto"] != "deepseek-v4.1-flash-1214" {
 				t.Error(b)
 			}
 		case "POST " + teams:
@@ -81,10 +83,10 @@ func TestContract(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := New(GatewayNode{BaseUrl: srv.URL, AdminUsername: "admin"}, pass)
-	if e := a.SyncProvider(ctx, Provider{Name: "up", ProviderType: "custom", BaseUrl: "http://mock/v1"}, rand.Text()); e != nil {
+	if e := a.SyncProvider(ctx, Provider{Name: "up", ProviderType: "custom", BaseUrl: "http://mock/v1"}, rand.Text(), map[string]string{"auto": "deepseek-v4.1-flash-1214"}); e != nil {
 		t.Fatal(e)
 	}
-	if e := a.SyncProvider(ctx, Provider{Name: "rr", ProviderType: "custom", BaseProviderType: "cohere", BaseUrl: "http://mock/v1"}, rand.Text()); e != nil {
+	if e := a.SyncProvider(ctx, Provider{Name: "rr", ProviderType: "custom", BaseProviderType: "cohere", BaseUrl: "http://mock/v1"}, rand.Text(), nil); e != nil {
 		t.Fatal(e)
 	}
 	if id, e := a.SyncTeam(ctx, Team{Name: "Team"}, ""); e != nil || id != "t" {

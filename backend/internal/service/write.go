@@ -65,6 +65,10 @@ func (s *Service) fields(r string, in M, create bool) M {
 			if strings.Contains(" name displayName username alias modelKey code ", " "+k+" ") {
 				require(strings.TrimSpace(t) != "")
 			}
+			if k == "modelKey" || k == "upstreamModel" {
+				t = strings.TrimSpace(t)
+				v = t
+			}
 			if k == "modelKey" {
 				require(!strings.ContainsAny(t, "*?"))
 			}
@@ -91,7 +95,7 @@ func (s *Service) fields(r string, in M, create bool) M {
 			out["api_key_masked"] = crypto.Mask(x)
 		}
 	}
-	if create && r == "models" && out["upstream_model"] == nil {
+	if create && r == "models" && (out["upstream_model"] == nil || out["upstream_model"] == "") {
 		out["upstream_model"] = out["model_key"]
 	}
 	return out
@@ -167,9 +171,26 @@ func (s *Service) Do(ctx context.Context, r, method string, id int64, action str
 	create := id == 0
 	del := method == "DELETE" && action == ""
 	var keys []int64
+	var providerIDs []int64
+	addProvider := func(pid int64) {
+		if pid <= 0 {
+			return
+		}
+		for _, existing := range providerIDs {
+			if existing == pid {
+				return
+			}
+		}
+		providerIDs = append(providerIDs, pid)
+	}
 	check(d.Transaction(func(tx *gorm.DB) error {
+		var oldModel Model
 		if !create {
 			keys = affected(tx, r, id)
+			if r == "models" {
+				oldModel = one[Model](tx, id)
+				addProvider(oldModel.ProviderId)
+			}
 		}
 		if del {
 			if kind := kinds[r]; kind != "" {
@@ -182,6 +203,13 @@ func (s *Service) Do(ctx context.Context, r, method string, id int64, action str
 		}
 		if action == "" {
 			fields := s.fields(r, in, create)
+			if r == "models" && !create && fields["upstream_model"] == "" {
+				if mk, ok := fields["model_key"].(string); ok && mk != "" {
+					fields["upstream_model"] = mk
+				} else {
+					fields["upstream_model"] = oldModel.ModelKey
+				}
+			}
 			if r == "nodes" && fields["is_primary"] == true {
 				check(tx.Exec("UPDATE gateway_nodes SET is_primary=false WHERE is_primary").Error)
 			}
@@ -195,6 +223,9 @@ func (s *Service) Do(ctx context.Context, r, method string, id int64, action str
 				check(tx.Raw("INSERT INTO "+table+" ("+strings.Join(cols, ",")+") VALUES ("+strings.Join(marks, ",")+") RETURNING id", args...).Scan(&id).Error)
 			} else {
 				check(tx.Table(table).Where("id=?", id).Updates(fields).Error)
+			}
+			if r == "models" {
+				addProvider(one[Model](tx, id).ProviderId)
 			}
 		}
 		switch r {
@@ -236,6 +267,12 @@ func (s *Service) Do(ctx context.Context, r, method string, id int64, action str
 	plain := ""
 	if !del && (r == "providers" || r == "teams" && action != "packages") {
 		sum, _ = s.sync(d, r, id, 0, action)
+	}
+	if r == "models" {
+		for _, pid := range providerIDs {
+			a, _ := s.sync(d, "providers", pid, 0, "")
+			sum.add(a)
+		}
 	}
 	for _, kid := range keys {
 		a, v := s.sync(d, "keys", kid, 0, action)
