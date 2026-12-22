@@ -100,7 +100,11 @@ func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret stri
 		"concurrency_and_buffer_size": M{"concurrency": 1000, "buffer_size": 5000},
 	}
 	if p.ProviderType == "custom" {
-		body["custom_provider_config"] = M{"base_provider_type": p.BaseProviderType, "is_key_less": false}
+		customCfg := M{"base_provider_type": p.BaseProviderType, "is_key_less": false}
+		if p.BaseProviderType == "cohere" {
+			customCfg["request_path_overrides"] = M{"rerank": "/v1/rerank"}
+		}
+		body["custom_provider_config"] = customCfg
 	}
 	e := a.call(c, "POST", "/api/providers", body, nil)
 	if isStatus(e, 409) {

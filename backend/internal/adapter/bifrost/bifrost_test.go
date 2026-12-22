@@ -31,7 +31,20 @@ func TestContract(t *testing.T) {
 				t.Error(b)
 			}
 			if r.Method == "POST" {
+				if cfg, ok := b["custom_provider_config"].(M); ok && cfg["base_provider_type"] == "cohere" {
+					ov, _ := cfg["request_path_overrides"].(M)
+					if ov["rerank"] != "/v1/rerank" {
+						t.Error(cfg)
+					}
+					return
+				}
 				w.WriteHeader(409)
+			}
+		case "GET /api/providers/rr/keys":
+			fmt.Fprint(w, `{"keys":[]}`)
+		case "POST /api/providers/rr/keys":
+			if b["name"] != "rr-primary-key" {
+				t.Error(b)
 			}
 		case "GET /api/providers/up/keys":
 			fmt.Fprint(w, `{"keys":[{"id":"k","name":"up-primary-key","value":{"value":"redacted","from_env":false}}]}`)
@@ -71,6 +84,9 @@ func TestContract(t *testing.T) {
 	if e := a.SyncProvider(ctx, Provider{Name: "up", ProviderType: "custom", BaseUrl: "http://mock/v1"}, rand.Text()); e != nil {
 		t.Fatal(e)
 	}
+	if e := a.SyncProvider(ctx, Provider{Name: "rr", ProviderType: "custom", BaseProviderType: "cohere", BaseUrl: "http://mock/v1"}, rand.Text()); e != nil {
+		t.Fatal(e)
+	}
 	if id, e := a.SyncTeam(ctx, Team{Name: "Team"}, ""); e != nil || id != "t" {
 		t.Fatal(id, e)
 	}
@@ -86,7 +102,7 @@ func TestContract(t *testing.T) {
 	if e := a.DeleteVirtualKey(ctx, "id"); e != nil {
 		t.Fatal(e)
 	}
-	for _, r := range []string{"PUT /api/providers/up", "PUT /api/providers/up/keys/k", "PUT " + teams + "/t"} {
+	for _, r := range []string{"PUT /api/providers/up", "PUT /api/providers/up/keys/k", "POST /api/providers/rr/keys", "PUT " + teams + "/t"} {
 		if _, ok := seen.Load(r); !ok {
 			t.Fatal(r)
 		}
