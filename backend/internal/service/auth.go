@@ -53,7 +53,10 @@ func (a *Auth) Handle(ctx context.Context, op string, in M) (out any, err error)
 	defer Guard(&err)
 	d := a.DB.WithContext(ctx)
 	uid := int64(authn.UserID(ctx))
-	unauth := msg.NewError(msg.UnauthorizedError)
+	unauth := msg.NewFailure(msg.Unauthenticated, "auth.access_token_invalid", "认证失败或登录已过期")
+	if op == "refresh" {
+		unauth = msg.NewFailure(msg.Unauthenticated, "auth.refresh_token_invalid", "刷新令牌无效或已过期")
+	}
 	if op == "logout" {
 		return nil, d.Table("admin_refresh_sessions").Where("user_id=? AND revoked_at IS NULL", uid).Update("revoked_at", time.Now()).Error
 	}

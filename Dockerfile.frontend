@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+
+# --- Builder: Nuxt 4 static generation (ssr: false) ---------------------------
+FROM node:24-alpine AS builder
+
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    CI=true
+
+RUN corepack enable
+
+WORKDIR /app
+
+# Cache dependency installation before copying application sources.
+COPY frontend/package.json frontend/pnpm-lock.yaml* frontend/pnpm-workspace.yaml* ./
+RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --ignore-scripts; else pnpm install --ignore-scripts; fi
+
+COPY frontend/ ./
+RUN pnpm exec nuxt prepare && pnpm run generate
+
+# --- Runtime: Nginx static server + reverse proxy ------------------------------
+FROM nginx:1.27-alpine
+
+COPY --from=builder /app/.output/public /usr/share/nginx/html
+COPY deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 80
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+  CMD wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]

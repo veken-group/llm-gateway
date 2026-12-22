@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+
+# --- Builder: static Go binary ------------------------------------------------
+FROM golang:1.26.12-alpine AS builder
+
+# github.com/ronannnn/infra v1.9.0 targets Go 1.26's encoding/json/v2 experiment.
+ENV GOEXPERIMENT=jsonv2 \
+    CGO_ENABLED=0 \
+    GOOS=linux \
+    GOWORK=off
+
+WORKDIR /src
+
+# Cache module downloads before copying application sources.
+COPY backend/go.mod backend/go.sum* ./
+RUN go mod download
+
+COPY backend/ ./
+RUN go build -trimpath -ldflags="-s -w" -o /out/closeai-server ./cmd/server
+
+# --- Runtime: minimal Alpine image --------------------------------------------
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates tzdata wget \
+    && addgroup -S appgroup \
+    && adduser -S -G appgroup -h /app -s /sbin/nologin appuser \
+    && mkdir -p /app \
+    && chown appuser:appgroup /app
+
+ENV TZ=UTC
+
+WORKDIR /app
+COPY --from=builder /out/closeai-server /app/closeai-server
+
+USER appuser
+
+EXPOSE 8090
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8090/healthz || exit 1
+
+# Allows: docker compose run --rm backend -migrate-only
+ENTRYPOINT ["/app/closeai-server"]

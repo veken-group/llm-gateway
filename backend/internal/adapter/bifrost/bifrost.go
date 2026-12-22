@@ -63,8 +63,16 @@ func (a *BifrostAdapter) call(c context.Context, m, path string, in, out any) er
 }
 func (a *BifrostAdapter) HealthCheck(c context.Context) (string, error) {
 	var v struct{ Version string }
-	e := a.call(c, "GET", "/health", nil, &v)
-	return v.Version, e
+	if e := a.call(c, "GET", "/health", nil, &v); e != nil {
+		return "", e
+	}
+	if v.Version == "" {
+		var ver struct{ Version string }
+		if a.call(c, "GET", "/api/version", nil, &ver) == nil {
+			v.Version = ver.Version
+		}
+	}
+	return v.Version, nil
 }
 func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret string) error {
 	path := "/api/providers/" + url.PathEscape(p.Name)
@@ -72,7 +80,11 @@ func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret stri
 	if p.BaseUrl != "" {
 		network["base_url"] = strings.TrimSuffix(strings.TrimRight(p.BaseUrl, "/"), "/v1")
 	}
-	body := M{"provider": p.Name, "network_config": network}
+	body := M{
+		"provider":                    p.Name,
+		"network_config":              network,
+		"concurrency_and_buffer_size": M{"concurrency": 1000, "buffer_size": 5000},
+	}
 	if p.ProviderType == "custom" {
 		body["custom_provider_config"] = M{"base_provider_type": p.BaseProviderType, "is_key_less": false}
 	}

@@ -26,7 +26,7 @@ func (l Logs) Ping(ctx context.Context) error {
 	if l.Store == nil {
 		return errors.New("disabled")
 	}
-	return l.Store.WithContext(ctx).Exec("SELECT 1 FROM logs LIMIT 1").Error
+	return l.Store.WithContext(ctx).Exec("SELECT 1").Error
 }
 
 type owner struct {
@@ -155,8 +155,19 @@ func (x record) detail(o owner, redact bool) M {
 				b, _ := json.Marshal(m["content"])
 				s = string(b)
 			}
-			blocks = append(blocks, M{"role": m["role"], "content": s, "charLength": len([]rune(s)), "preview": short(s, 160)})
+			blocks = append(blocks, M{"index": len(blocks), "role": m["role"], "content": s, "charLength": len([]rune(s)), "preview": short(s, 160)})
 		} else {
+			if m != nil {
+				s, ok := m["content"].(string)
+				if !ok && m["content"] != nil {
+					b, _ := json.Marshal(m["content"])
+					s = string(b)
+				}
+				m["charLength"] = len([]rune(s))
+				if tc := m["tool_calls"]; tc != nil && m["toolCalls"] == nil {
+					m["toolCalls"] = tc
+				}
+			}
 			messages = append(messages, item)
 		}
 	}
@@ -179,6 +190,7 @@ func (x record) detail(o owner, redact bool) M {
 		}
 		if m, ok := resp.(M); ok {
 			m["tool_calls"] = calls
+			m["toolCalls"] = calls
 		}
 	}
 	v["responseMessage"] = resp
