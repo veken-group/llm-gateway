@@ -34,9 +34,9 @@ func TestContract(t *testing.T) {
 				w.WriteHeader(409)
 			}
 		case "GET /api/providers/up/keys":
-			fmt.Fprint(w, `{"keys":[{"id":"k","name":"primary-key"}]}`)
+			fmt.Fprint(w, `{"keys":[{"id":"k","name":"up-primary-key"}]}`)
 		case "PUT /api/providers/up/keys/k":
-			if fmt.Sprint(b["models"]) != "[*]" || b["weight"] != 1.0 || b["enabled"] != true {
+			if b["name"] != "up-primary-key" || fmt.Sprint(b["models"]) != "[*]" || b["weight"] != 1.0 || b["enabled"] != true {
 				t.Error(b)
 			}
 		case "POST " + teams:

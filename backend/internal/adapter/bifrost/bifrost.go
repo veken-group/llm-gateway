@@ -100,9 +100,10 @@ func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret stri
 	if e = a.call(c, "GET", path, nil, &result); e != nil {
 		return e
 	}
-	key := M{"name": "primary-key", "value": secret, "models": []string{"*"}, "weight": 1.0, "enabled": true}
+	keyName := p.Name + "-primary-key"
+	key := M{"name": keyName, "value": secret, "models": []string{"*"}, "weight": 1.0, "enabled": true}
 	for _, k := range result.Keys {
-		if k.Name == "primary-key" && k.ID != "" {
+		if (k.Name == keyName || k.Name == "primary-key") && k.ID != "" {
 			return a.call(c, "PUT", path+"/"+url.PathEscape(k.ID), key, nil)
 		}
 	}
