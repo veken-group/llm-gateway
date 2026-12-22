@@ -847,10 +847,25 @@ function expansionNav(id: number) {
         >
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <UFormField name="userId" :label="text('所属人员', 'Owner User')" required>
-              <USelect v-model="keyForm.userId" :disabled="!!editingKey" :items="userOptions" class="w-full" />
+              <USelectMenu
+                v-model="keyForm.userId"
+                value-key="value"
+                virtualize
+                :disabled="!!editingKey"
+                :items="userOptions"
+                :placeholder="text('搜索并选择人员...', 'Search & select user...')"
+                class="w-full"
+              />
             </UFormField>
             <UFormField name="teamId" :label="text('绑定团队（自动继承模型包）', 'Bind Team')">
-              <USelect v-model="keyForm.teamId" :items="teamOptions" class="w-full" />
+              <USelectMenu
+                v-model="keyForm.teamId"
+                value-key="value"
+                virtualize
+                :items="teamOptions"
+                :placeholder="text('搜索并选择团队...', 'Search & select team...')"
+                class="w-full"
+              />
             </UFormField>
           </div>
 

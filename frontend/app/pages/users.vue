@@ -423,7 +423,14 @@ function rowMenuItems(row: UserDTO): DropdownMenuItem[] {
             <UInput v-model="formState.email" type="email" placeholder="zhangsan@company.com" class="w-full" />
           </UFormField>
           <UFormField name="teamId" :label="text('默认所属团队', 'Default Team')">
-            <USelect v-model="formState.teamId" :items="teamOptions" class="w-full" />
+            <USelectMenu
+              v-model="formState.teamId"
+              value-key="value"
+              virtualize
+              :items="teamOptions"
+              :placeholder="text('搜索并选择团队...', 'Search & select team...')"
+              class="w-full"
+            />
           </UFormField>
           <div class="rounded-lg border border-default bg-muted/20 p-3.5">
             <USwitch v-model="formState.isActive" :label="text('启用账号', 'Active')" />

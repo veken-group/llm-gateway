@@ -272,11 +272,159 @@ func list(d *gorm.DB, r string, q url.Values) M {
 		db = db.Offset((p - 1) * n).Limit(n)
 	}
 	items := []M{}
-	for _, id := range ids(db.Order("id desc"), "id") {
-		items = append(items, dto(d, r, id))
+	switch r {
+	case "users":
+		items = listUsersBulk(d, db)
+	case "teams":
+		items = listTeamsBulk(d, db)
+	default:
+		for _, id := range ids(db.Order("id desc"), "id") {
+			items = append(items, dto(d, r, id))
+		}
 	}
 	v["items"] = items
 	return v
+}
+
+func listUsersBulk(d, db *gorm.DB) []M {
+	users := all[User](db.Order("id desc"))
+	if len(users) == 0 {
+		return []M{}
+	}
+	teamNames := map[int64]string{}
+	for _, t := range all[Team](d.Select("id, name")) {
+		teamNames[t.Id] = t.Name
+	}
+	type countRow struct {
+		ID  int64 `gorm:"column:id"`
+		Cnt int64 `gorm:"column:cnt"`
+	}
+	keyCounts := map[int64]int64{}
+	var kRows []countRow
+	check(d.Table("virtual_keys").Select("user_id AS id, COUNT(*) AS cnt").Where("revoked_at IS NULL").Group("user_id").Scan(&kRows).Error)
+	for _, row := range kRows {
+		keyCounts[row.ID] = row.Cnt
+	}
+	items := make([]M, 0, len(users))
+	for _, u := range users {
+		var teamName any
+		if u.TeamId != nil {
+			teamName = teamNames[*u.TeamId]
+		}
+		items = append(items, M{
+			"id":          u.Id,
+			"username":    u.Username,
+			"displayName": u.DisplayName,
+			"email":       u.Email,
+			"teamId":      u.TeamId,
+			"isActive":    u.IsActive,
+			"createdAt":   u.CreatedAt,
+			"updatedAt":   u.UpdatedAt,
+			"teamName":    teamName,
+			"keyCount":    keyCounts[u.Id],
+		})
+	}
+	return items
+}
+
+func listTeamsBulk(d, db *gorm.DB) []M {
+	teams := all[Team](db.Order("id desc"))
+	if len(teams) == 0 {
+		return []M{}
+	}
+	type countRow struct {
+		ID  int64 `gorm:"column:id"`
+		Cnt int64 `gorm:"column:cnt"`
+	}
+	memberCounts := map[int64]int64{}
+	var mRows []countRow
+	check(d.Table("users").Select("team_id AS id, COUNT(*) AS cnt").Where("team_id IS NOT NULL").Group("team_id").Scan(&mRows).Error)
+	for _, row := range mRows {
+		memberCounts[row.ID] = row.Cnt
+	}
+	keyCounts := map[int64]int64{}
+	var kRows []countRow
+	check(d.Table("virtual_keys").Select("team_id AS id, COUNT(*) AS cnt").Where("team_id IS NOT NULL AND revoked_at IS NULL").Group("team_id").Scan(&kRows).Error)
+	for _, row := range kRows {
+		keyCounts[row.ID] = row.Cnt
+	}
+	teamPkgs := map[int64][]int64{}
+	for _, tp := range all[TeamPackage](d) {
+		teamPkgs[tp.TeamId] = append(teamPkgs[tp.TeamId], tp.PackageId)
+	}
+	pkgs := all[ModelPackage](d.Order("code"))
+	pkgModels := map[int64][]int64{}
+	for _, item := range all[ModelPackageItem](d) {
+		pkgModels[item.PackageId] = append(pkgModels[item.PackageId], item.ModelId)
+	}
+	providers := map[int64]Provider{}
+	for _, p := range all[Provider](d) {
+		providers[p.Id] = p
+	}
+	activeModels := []Model{}
+	activeModelBase := map[int64]M{}
+	for _, m := range all[Model](d.Order("id")) {
+		if p, ok := providers[m.ProviderId]; ok && m.IsActive && p.IsActive {
+			activeModels = append(activeModels, m)
+			v := object(m)
+			v["providerName"] = p.Name
+			v["providerDisplayName"] = p.DisplayName
+			v["fullModelName"] = p.Name + "/" + m.ModelKey
+			activeModelBase[m.Id] = v
+		}
+	}
+	items := make([]M, 0, len(teams))
+	for _, t := range teams {
+		pidSet := map[int64]bool{}
+		for _, pid := range teamPkgs[t.Id] {
+			pidSet[pid] = true
+		}
+		ps := []M{}
+		codesByModel := map[int64][]string{}
+		for _, p := range pkgs {
+			if !pidSet[p.Id] {
+				continue
+			}
+			mids := pkgModels[p.Id]
+			ps = append(ps, M{"id": p.Id, "code": p.Code, "name": p.Name, "modelCount": len(mids)})
+			if p.IsActive {
+				for _, mid := range mids {
+					codesByModel[mid] = append(codesByModel[mid], p.Code)
+				}
+			}
+		}
+		inh := []M{}
+		if len(codesByModel) > 0 {
+			for _, m := range activeModels {
+				if codes, ok := codesByModel[m.Id]; ok {
+					cp := M{}
+					for k, val := range activeModelBase[m.Id] {
+						cp[k] = val
+					}
+					cp["sourcePackageCodes"] = codes
+					inh = append(inh, cp)
+				}
+			}
+		}
+		items = append(items, M{
+			"id":                  t.Id,
+			"code":                t.Code,
+			"name":                t.Name,
+			"description":         t.Description,
+			"budgetUsd":           t.BudgetUsd,
+			"budgetResetDuration": t.BudgetResetDuration,
+			"tpmLimit":            t.TpmLimit,
+			"rpmLimit":            t.RpmLimit,
+			"isActive":            t.IsActive,
+			"createdAt":           t.CreatedAt,
+			"updatedAt":           t.UpdatedAt,
+			"packages":            ps,
+			"inheritedModels":     inh,
+			"memberCount":         memberCounts[t.Id],
+			"keyCount":            keyCounts[t.Id],
+		})
+	}
+	return items
 }
 func diff(a, b []int64) []int64 {
 	seen := map[int64]bool{}
