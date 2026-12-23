@@ -68,10 +68,39 @@ export function useCloseAiApi() {
     try {
       const raw = window.localStorage.getItem('closeai-admin-session')
       if (!raw) return ''
-      const parsed = JSON.parse(raw) as { accessToken?: string }
-      return parsed?.accessToken || ''
+      const parsed = JSON.parse(raw) as {
+        accessToken?: string
+        tokens?: { accessToken?: string }
+      }
+      return parsed?.tokens?.accessToken || parsed?.accessToken || ''
     } catch {
       return ''
+    }
+  }
+
+  // v-nuxt-ui's createInfraClient skips auto-refresh for /auth/* paths and raw fetch calls.
+  // Triggering a lightweight non-/auth/ request runs useInfraSession's locked refresh flow.
+  const refreshSessionAccessToken = async (): Promise<boolean> => {
+    if (!session.authenticated.value) return false
+    try {
+      await req('/nodes', 'GET')
+      return Boolean(getAccessToken())
+    } catch {
+      return false
+    }
+  }
+
+  const requestAuthEndpointWithRefresh = async <T>(path: string, method: string, body?: unknown): Promise<T> => {
+    try {
+      return await req<T>(path, method, body)
+    } catch (err) {
+      if (err instanceof InfraError && err.status === 401 && err.reason === 'auth.access_token_invalid') {
+        const refreshed = await refreshSessionAccessToken()
+        if (refreshed) {
+          return await req<T>(path, method, body)
+        }
+      }
+      throw err
     }
   }
 
@@ -256,37 +285,50 @@ export function useCloseAiApi() {
 
     // Step-Up Authentication & Privileged Key Reveal
     verifyStepUp: (password: string, purpose: 'key_reveal' = 'key_reveal') =>
-      req<StepUpResponseDTO>('/auth/step-up', 'POST', { password, purpose }),
-    revokeStepUp: () => req<{ revoked: boolean }>('/auth/step-up/revoke', 'POST', {}),
+      requestAuthEndpointWithRefresh<StepUpResponseDTO>('/auth/step-up', 'POST', { password, purpose }),
+    revokeStepUp: () => requestAuthEndpointWithRefresh<{ revoked: boolean }>('/auth/step-up/revoke', 'POST', {}),
     async revealKey(id: number, stepUpToken: string, reason = ''): Promise<KeyRevealResponseDTO> {
       const config = useRuntimeConfig()
       const base = (config.public.apiBase || '/api/v1').replace(/\/$/, '')
-      const accessToken = getAccessToken()
-      const resp = await fetch(`${base}/keys/${id}/reveal`, {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-          ...(stepUpToken ? { 'X-CloseAI-Step-Up-Token': stepUpToken } : {})
-        },
-        body: JSON.stringify({ reason })
-      })
-      const payload = await resp.json().catch(() => null) as Record<string, any> | null
-      if (!resp.ok || payload?.success === false) {
-        const failure = payload && typeof payload === 'object' && payload.error
-          ? payload
-          : {
-              success: false,
-              error: {
-                kind: resp.status === 403 ? 'permission_denied' : resp.status === 429 ? 'rate_limited' : 'unknown',
-                reason: payload?.reason || 'key.reveal_failed',
-                message: payload?.message || `Reveal failed (${resp.status})`
+      const execute = async () => {
+        const accessToken = getAccessToken()
+        const resp = await fetch(`${base}/keys/${id}/reveal`, {
+          method: 'POST',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            ...(stepUpToken ? { 'X-CloseAI-Step-Up-Token': stepUpToken } : {})
+          },
+          body: JSON.stringify({ reason })
+        })
+        const payload = await resp.json().catch(() => null) as Record<string, any> | null
+        if (!resp.ok || payload?.success === false) {
+          const failure = payload && typeof payload === 'object' && payload.error
+            ? payload
+            : {
+                success: false,
+                error: {
+                  kind: resp.status === 403 ? 'permission_denied' : resp.status === 429 ? 'rate_limited' : 'unknown',
+                  reason: payload?.reason || 'key.reveal_failed',
+                  message: payload?.message || `Reveal failed (${resp.status})`
+                }
               }
-            }
-        throw new InfraError(resp.status, failure as any)
+          throw new InfraError(resp.status, failure as any)
+        }
+        return payload?.data as KeyRevealResponseDTO
       }
-      return payload?.data as KeyRevealResponseDTO
+      try {
+        return await execute()
+      } catch (err) {
+        if (err instanceof InfraError && err.status === 401 && err.reason === 'auth.access_token_invalid') {
+          const refreshed = await refreshSessionAccessToken()
+          if (refreshed) {
+            return await execute()
+          }
+        }
+        throw err
+      }
     },
     listKeyRevealAudits: (params?: { page?: number, pageSize?: number, keyId?: number, outcome?: string, action?: string }) =>
       req<ListEnvelope<KeyRevealAuditDTO>>(`/audit/key-reveals${buildQuery(params)}`, 'GET'),
@@ -343,10 +385,19 @@ export function useCloseAiApi() {
       const config = useRuntimeConfig()
       const base = (config.public.apiBase || '/api/v1').replace(/\/$/, '')
       const url = `${base}/logs/export${buildQuery(params)}`
-      const token = getAccessToken()
-      const resp = await fetch(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      })
+      const fetchExport = async () => {
+        const token = getAccessToken()
+        return await fetch(url, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        })
+      }
+      let resp = await fetchExport()
+      if (resp.status === 401) {
+        const refreshed = await refreshSessionAccessToken()
+        if (refreshed) {
+          resp = await fetchExport()
+        }
+      }
       if (!resp.ok) {
         throw new Error(`Export failed (${resp.status})`)
       }
