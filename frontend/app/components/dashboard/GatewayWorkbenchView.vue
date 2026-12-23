@@ -7,7 +7,7 @@ import type {
   UsageOverviewDTO,
   VirtualKeyDTO
 } from '~/types/api'
-import type { CloseAiNavLink } from '~/composables/useCloseAiNavigation'
+import type { GatewayNavLink } from '~/composables/useGatewayNavigation'
 
 const props = defineProps<{
   overview: UsageOverviewDTO | null
@@ -16,7 +16,7 @@ const props = defineProps<{
   teams: TeamDTO[]
   packages: ModelPackageDTO[]
   syncTasks: SyncTaskDTO[]
-  shortcuts: CloseAiNavLink[]
+  shortcuts: GatewayNavLink[]
 }>()
 
 const emit = defineEmits<{
@@ -24,7 +24,7 @@ const emit = defineEmits<{
 }>()
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 
 const busyKeyId = ref<number | null>(null)
@@ -96,7 +96,7 @@ async function retryTaskNow(t: SyncTaskDTO) {
         </span>
         <div>
           <h2 class="text-sm font-semibold text-highlighted sm:text-base">
-            {{ text('CloseAI 算力治理与运维工作台', 'CloseAI Compute Governance Workbench') }}
+            {{ text('llm-gateway 算力治理与运维工作台', 'llm-gateway Compute Governance Workbench') }}
           </h2>
           <p class="mt-0.5 text-xs text-muted tabular-nums">
             {{ text(

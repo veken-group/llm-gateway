@@ -5,10 +5,10 @@ import type { ResourceCardView } from '#v/types'
 import type { DescriptionItem } from '#v/components/data/DescriptionList.vue'
 import type { ModelDTO, ProviderDTO } from '~/types/api'
 
-defineOptions({ name: 'CloseAiProvidersPage' })
+defineOptions({ name: 'LlmGatewayProvidersPage' })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 
 const providers = ref<ProviderDTO[]>([])
@@ -92,8 +92,8 @@ const fields = [
   makeFieldMeta('updatedAt', 'datetime')
 ]
 
-const source = createCloseAiLocalSource<ProviderDTO>({
-  resource: 'closeai-providers',
+const source = createGatewayLocalSource<ProviderDTO>({
+  resource: 'llm-gateway-providers',
   rows: filteredRows,
   fields,
   onLoad: fetchProviders,
@@ -312,7 +312,7 @@ function rowMenuItems(row: ProviderDTO): DropdownMenuItem[] {
       :source="source"
       :columns="columns"
       :title="text('上游 Provider 管理', 'Upstream Providers')"
-      settings-key="closeai:providers"
+      settings-key="llm-gateway:providers"
       :card-view="cardView"
       :search-fields="['name', 'displayName', 'baseUrl']"
       :filter-choices="filterChoices"

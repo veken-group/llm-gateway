@@ -26,7 +26,7 @@ const emit = defineEmits<{
 const open = defineModel<boolean>('open', { required: true })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const stepUp = useStepUpAuth()
 const toast = useToast()
 

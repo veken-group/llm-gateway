@@ -5,7 +5,7 @@ import type { ResourceCardView } from '#v/types'
 import type { ModelDTO, TeamDTO, UserDTO, VirtualKeyDTO } from '~/types/api'
 import { teamLeafName, teamParentPath } from '~/utils/teamTree'
 
-defineOptions({ name: 'CloseAiUsersAndKeysPage' })
+defineOptions({ name: 'LlmGatewayUsersAndKeysPage' })
 
 interface UserKeyRow {
   id: number
@@ -35,7 +35,7 @@ interface UserKeyRow {
 
 const { text } = useLibraryLocale()
 const route = useRoute()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const stepUp = useStepUpAuth()
 const toast = useToast()
 
@@ -261,8 +261,8 @@ const fields = [
   makeFieldMeta('createdAt', 'datetime')
 ]
 
-const source = createCloseAiLocalSource<UserKeyRow>({
-  resource: 'closeai-users-keys',
+const source = createGatewayLocalSource<UserKeyRow>({
+  resource: 'llm-gateway-users-keys',
   rows: filteredRows,
   fields,
   onLoad: fetchAll,
@@ -600,7 +600,7 @@ function expansionNav(row: UserKeyRow) {
       :source="source"
       :columns="columns"
       :title="text('人员与 Virtual Key', 'Users & Virtual Keys')"
-      settings-key="closeai:users-keys"
+      settings-key="llm-gateway:users-keys"
       :card-view="cardView"
       :search-fields="['displayName', 'username', 'effectiveTeamLeaf', 'keyAlias', 'keyPrefix']"
       :filter-choices="filterChoices"

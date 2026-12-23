@@ -11,12 +11,12 @@ import type {
   VirtualKeyDTO
 } from '~/types/api'
 
-defineOptions({ name: 'CloseAiOverviewPage' })
+defineOptions({ name: 'LlmGatewayOverviewPage' })
 
 const { text } = useLibraryLocale()
-const { allLinks } = useCloseAiNavigation()
-const api = useCloseAiApi()
-const { refreshAlerts } = useCloseAiAlerts()
+const { allLinks } = useGatewayNavigation()
+const api = useGatewayApi()
+const { refreshAlerts } = useGatewayAlerts()
 
 const dashboardMode = ref<'analytics' | 'workbench'>('analytics')
 const rangePreset = ref<'1h' | '24h' | '7d' | '30d'>('24h')

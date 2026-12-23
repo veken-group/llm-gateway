@@ -7,7 +7,7 @@ const { text, locale } = useLibraryLocale()
 const { setLocale } = useI18n()
 const theme = useTheme()
 const route = useRoute()
-const session = useCloseAiSession()
+const session = useGatewaySession()
 const toast = useToast()
 
 const form = reactive({
@@ -34,7 +34,7 @@ async function onSubmit() {
       password: form.password
     })
     toast.add({
-      title: text('登录成功，正在进入控制台', 'Signed in to CloseAI Console'),
+      title: text('登录成功，正在进入控制台', 'Signed in to llm-gateway Console'),
       icon: 'i-lucide-check-circle-2',
       color: 'success'
     })
@@ -53,16 +53,16 @@ async function onSubmit() {
 <template>
   <VLayoutLogin
     variant="centered"
-    brand-name="CloseAI"
+    brand-name="llm-gateway"
     brand-icon="i-lucide-sparkles"
-    :title="text('CloseAI · 算力网关控制台', 'CloseAI · Compute Gateway')"
+    :title="text('llm-gateway · 算力网关控制台', 'llm-gateway · Compute Gateway')"
   >
     <template #logo>
       <div class="flex items-center gap-2">
         <span class="flex size-7 items-center justify-center rounded-lg bg-primary text-inverted">
           <UIcon name="i-lucide-sparkles" class="size-4" />
         </span>
-        <span class="text-sm font-semibold tracking-tight text-highlighted">CloseAI</span>
+        <span class="text-sm font-semibold tracking-tight text-highlighted">llm-gateway</span>
       </div>
     </template>
 

@@ -2,11 +2,11 @@
 import * as z from 'zod'
 import type { ModelDTO, ModelPackageDTO, PackageImpactPreviewDTO } from '~/types/api'
 
-defineOptions({ name: 'CloseAiPackagesPage' })
+defineOptions({ name: 'LlmGatewayPackagesPage' })
 
 const { text } = useLibraryLocale()
 const route = useRoute()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 const { setTabDirty } = useLayoutTabs()
 
@@ -82,8 +82,8 @@ async function loadAll() {
   }
 }
 
-const packageSource = createCloseAiLocalSource<ModelPackageDTO>({
-  resource: 'closeai-packages',
+const packageSource = createGatewayLocalSource<ModelPackageDTO>({
+  resource: 'llm-gateway-packages',
   rows: filteredPackages,
   fields,
   onLoad: loadAll,
@@ -309,7 +309,7 @@ async function refreshAll() {
           ref="listRef"
           v-model="selectedPkgId"
           :source="packageSource"
-          settings-key="closeai:packages-list"
+          settings-key="llm-gateway:packages-list"
           :title="text('模型包治理', 'Model Packages')"
           :search-fields="['name', 'code']"
           :placeholder="text('搜索模型包名称或编码...', 'Search packages...')"

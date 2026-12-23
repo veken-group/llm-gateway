@@ -1,8 +1,8 @@
-# CloseAI 算力网关管理平台端到端验收报告（ACCEPTANCE）
+# llm-gateway 算力网关管理平台端到端验收报告（ACCEPTANCE）
 
 - **验收日期**：2026-12-22
 - **架构路线**：路线 B（Go 1.26 + `ronannnn/infra` v1.9.0 自研薄控制面 + Bifrost OSS `maximhq/bifrost:v2.9.2` 数据面 + Nuxt 4 / `v-nuxt-ui` v0.4.4 管理后台）
-- **部署目标**：示例宿主机 `<DEPLOY_HOST>`（隔离部署目录 `<DEPLOY_DIR>`，Compose 项目名 `closeai`，宿主机原有服务零干扰）
+- **部署目标**：示例宿主机 `<DEPLOY_HOST>`（隔离部署目录 `<DEPLOY_DIR>`，Compose 项目名 `llm-gateway`，宿主机原有服务零干扰）
 - **总体结论**：**全部 7 项核心业务需求、并集不变量、静态/并发测试与实机全链路验收 100% 通过。**
 
 ---
@@ -19,11 +19,11 @@
 ### 容器运行态（`docker compose up -d --wait`）
 | 容器名 | 固定镜像版本 | 资源上限 | 健康状态 |
 | :--- | :--- | :--- | :--- |
-| `closeai-postgres` | `postgres:17.4-alpine` | `1g` | `healthy` |
-| `closeai-bifrost` | `maximhq/bifrost:v2.9.2` | `1g` | `healthy` |
-| `closeai-mock-llm` | `closeai-mock-llm:1.0.0` (`python:3.12-alpine`) | `128m` | `healthy` |
-| `closeai-backend` | `closeai-backend:1.0.0` (`alpine:3.21`) | `512m` | `healthy` |
-| `closeai-portal` | `closeai-portal:1.0.0` (`nginx:1.27-alpine`) | `256m` | `healthy` |
+| `llm-gateway-postgres` | `postgres:17.4-alpine` | `1g` | `healthy` |
+| `llm-gateway-bifrost` | `maximhq/bifrost:v2.9.2` | `1g` | `healthy` |
+| `llm-gateway-mock-llm` | `llm-gateway-mock-llm:1.0.0` (`python:3.12-alpine`) | `128m` | `healthy` |
+| `llm-gateway-backend` | `llm-gateway-backend:1.0.0` (`alpine:3.21`) | `512m` | `healthy` |
+| `llm-gateway-portal` | `llm-gateway-portal:1.0.0` (`nginx:1.27-alpine`) | `256m` | `healthy` |
 
 ---
 
@@ -42,7 +42,7 @@
 
 ## 3. 七大核心业务需求端到端实测记录（`./scripts/e2e-smoke.sh`）
 
-针对真实运行的 `closeai-portal` + `closeai-backend` + `maximhq/bifrost:v2.9.2` + `postgres:17.4-alpine` + `closeai-mock-llm` 执行自动化脚本，实测日志如下：
+针对真实运行的 `llm-gateway-portal` + `llm-gateway-backend` + `maximhq/bifrost:v2.9.2` + `postgres:17.4-alpine` + `llm-gateway-mock-llm` 执行自动化脚本，实测日志如下：
 
 1. **健康探针与双库就绪**：
    - `GET /healthz` → `200 status=ok`

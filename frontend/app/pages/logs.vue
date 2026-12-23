@@ -3,10 +3,10 @@ import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { QueryMetadata, QueryRequest, QuerySource, ResourcePermission } from 'v-nuxt-ui/infra'
 import type { AuditLogSummaryDTO, TeamDTO, VirtualKeyDTO } from '~/types/api'
 
-defineOptions({ name: 'CloseAiLogsPage' })
+defineOptions({ name: 'LlmGatewayLogsPage' })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 
 const keys = ref<VirtualKeyDTO[]>([])
@@ -94,7 +94,7 @@ const logsSource: QuerySource<AuditLogSummaryDTO> = {
   async permissions(): Promise<ResourcePermission> {
     const colGrant = { view: true, create: false, edit: false, export: false, filter: false, sort: false }
     return {
-      resource: 'closeai-audit-logs',
+      resource: 'llm-gateway-audit-logs',
       controlled: false,
       rowControlled: false,
       actions: { view: true, create: false, edit: false, delete: false, export: false },
@@ -219,7 +219,7 @@ onMounted(async () => {
       :source="logsSource"
       :columns="columns"
       :title="text('请求与回答审计日志', 'Request & Response Audit Logs')"
-      settings-key="closeai:audit-logs"
+      settings-key="llm-gateway:audit-logs"
       :row-menu-items="rowMenuItems"
       :selectable="false"
       read-only

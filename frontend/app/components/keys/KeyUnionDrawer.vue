@@ -14,7 +14,7 @@ const emit = defineEmits<{
 const open = defineModel<boolean>('open', { required: true })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 
 const extraDraftIds = ref<number[]>([])

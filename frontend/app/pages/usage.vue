@@ -9,10 +9,10 @@ import type {
   VirtualKeyDTO
 } from '~/types/api'
 
-defineOptions({ name: 'CloseAiUsagePage' })
+defineOptions({ name: 'LlmGatewayUsagePage' })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 
 const activeView = ref<'trends' | 'breakdown'>('trends')
@@ -206,8 +206,8 @@ const breakdownFields = [
   makeFieldMeta('avgLatencyMs', 'number')
 ]
 
-const breakdownSource = createCloseAiLocalSource<UsageBreakdownRowDTO>({
-  resource: 'closeai-usage-breakdown',
+const breakdownSource = createGatewayLocalSource<UsageBreakdownRowDTO>({
+  resource: 'llm-gateway-usage-breakdown',
   rows: filteredBreakdown,
   fields: breakdownFields,
   actions: { create: false, edit: false, delete: false, export: true }
@@ -515,7 +515,7 @@ onMounted(async () => {
         :source="breakdownSource"
         :columns="breakdownColumns"
         :title="text('多维用量明细排行', 'Usage Breakdown')"
-        settings-key="closeai:usage-breakdown"
+        settings-key="llm-gateway:usage-breakdown"
         row-key="key"
         :search-fields="['label']"
         :selectable="false"

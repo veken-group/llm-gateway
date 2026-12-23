@@ -1,19 +1,19 @@
-# CloseAI 算力网关管理平台架构设计（路线 B）
+# llm-gateway 算力网关管理平台架构设计（路线 B）
 
 ## 1. 总体架构概述
 
-CloseAI 采用 **路线 B：Go 自研薄控制面 + Bifrost OSS（Apache 2.0，Go）数据面**，在零商业授权依赖的前提下，补齐企业级多团队、模型包与单 Key 精细权限治理能力，同时保持全栈 Go 架构统一。
+llm-gateway 采用 **路线 B：Go 自研薄控制面 + Bifrost OSS（Apache 2.0，Go）数据面**，在零商业授权依赖的前提下，补齐企业级多团队、模型包与单 Key 精细权限治理能力，同时保持全栈 Go 架构统一。
 
 ```mermaid
 flowchart LR
     Client["IDE / SDK / Claude Code / OpenCode"] -->|"/v1/chat/completions\n/v1/responses\n/v1/messages"| Nginx["Nginx Gateway / Portal"]
     Admin["Admin Browser"] -->|"HTTPS / HTTP SPA & /api/v1/*"| Nginx
 
-    Nginx -->|"/api/v1/* & /healthz"| ControlPlane["CloseAI Go Control Plane\n(Go 1.26 + ronannnn/infra + Chi + GORM)"]
+    Nginx -->|"/api/v1/* & /healthz"| ControlPlane["llm-gateway Go Control Plane\n(Go 1.26 + ronannnn/infra + Chi + GORM)"]
     Nginx -->|"Static SPA (Nuxt 4 + v-nuxt-ui)"| Frontend["Frontend Static Assets"]
     Nginx -->|"/v1/* & /anthropic/*"| Bifrost1["Bifrost OSS v2.9.2 Node 1"]
 
-    ControlPlane -->|"Source of Truth (SQL Migrations + GORM)"| PGCloseAI[("PostgreSQL 17\nDB: closeai")]
+    ControlPlane -->|"Source of Truth (SQL Migrations + GORM)"| PGllm-gateway[("PostgreSQL 17\nDB: llm-gateway")]
     ControlPlane -->|"GatewayAdapter (BifrostAdapter)\nBearer Admin Sync + Reconcile"| Bifrost1
     ControlPlane -.->|"Multi-node 1..N Fanout"| BifrostN["Bifrost OSS v2.9.2 Node N"]
     ControlPlane -->|"Read-Only Analytics & Audit Queries"| PGBifrost[("PostgreSQL 17\nDB: bifrost")]
@@ -24,8 +24,8 @@ flowchart LR
 
 ### 核心设计决策
 1. **双数据库逻辑隔离（同实例双库）**：PostgreSQL 17 实例初始化两个库：
-   - `closeai`：控制面唯一事实源（Source of Truth），存储管理员账号、节点、Provider、模型、模型包、团队、人员、Virtual Key 治理策略、个人额外模型、节点绑定与异步同步任务。
-   - `bifrost`：Bifrost OSS 原生 `config_store` 与 `logs_store`，由 Bifrost 自身维护表结构；CloseAI 后端以只读连接池查询 `bifrost.logs` 提供高精度多维用量聚合与按需日志详情，避免重复写入双份百 K 级大报文。
+   - `llm-gateway`：控制面唯一事实源（Source of Truth），存储管理员账号、节点、Provider、模型、模型包、团队、人员、Virtual Key 治理策略、个人额外模型、节点绑定与异步同步任务。
+   - `bifrost`：Bifrost OSS 原生 `config_store` 与 `logs_store`，由 Bifrost 自身维护表结构；llm-gateway 后端以只读连接池查询 `bifrost.logs` 提供高精度多维用量聚合与按需日志详情，避免重复写入双份百 K 级大报文。
 2. **数据面零自研转发，策略全量下发**：
    - 控制面不拦截 LLM 推理热路径，所有推理流量直连 Bifrost OSS（`maximhq/bifrost:v2.9.2`），保持毫秒级网关延迟与原生 SSE/Tool Calls/Anthropic 协议兼容。
    - 控制面通过 `GatewayAdapter` 接口抽象数据面同步；首期落地 `BifrostAdapter`，将 Provider、Team、Virtual Key 及其最终生效模型并集幂等推送至 1..N 台独立 Bifrost OSS 节点，彻底绕开 Bifrost 商业版 Access Profiles 与 Cluster 商业墙。
@@ -82,7 +82,7 @@ stateDiagram-v2
 1. **Virtual Key 凭证安全**：
    - 明文 `sk-bf-...` 仅在 `POST /api/v1/keys` 创建或 `POST /api/v1/keys/{id}/rotate` 轮换响应中一次性返回；
    - 数据库 `virtual_keys` 仅保存 `key_prefix`（如 `sk-bf-9a1b...7f2c`）与 `key_hash`（SHA-256 十六进制），不持久化可回显明文；
-   - 上游 Provider API Key 与 Bifrost 节点管理员密码使用 AES-256-GCM（密钥来自环境变量 `CLOSEAI_MASTER_KEY`）加密存储于数据库，API 响应永远只返回脱敏掩码。
+   - 上游 Provider API Key 与 Bifrost 节点管理员密码使用 AES-256-GCM（密钥来自环境变量 `LLM_GATEWAY_MASTER_KEY`）加密存储于数据库，API 响应永远只返回脱敏掩码。
 2. **管理员认证与会话**：
    - 基于 `github.com/ronannnn/infra` 的 `security/authn/jwt`（HS256 短生命周期 Access Token，默认 30 分钟）+ `security/authn/session`（数据库刷新会话表，支持单次轮换与登出即时吊销）。
    - 禁止在源码中硬编码密钥或初始密码；所有密钥与初始管理员凭证通过 `.env` 注入。

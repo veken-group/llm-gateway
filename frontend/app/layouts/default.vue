@@ -5,13 +5,13 @@ import { setGlobalSidebarMenus } from '#v/composables/useSidebarMenu'
 
 const { text, locale } = useLibraryLocale()
 const { setLocale } = useI18n()
-const { menus } = useCloseAiNavigation()
-const session = useCloseAiSession()
+const { menus } = useGatewayNavigation()
+const session = useGatewaySession()
 const app = useApp()
 
-const commandOpen = useState<boolean>('closeai-command-open', () => false)
-const shortcutsOpen = useState<boolean>('closeai-shortcuts-open', () => false)
-const changelogOpen = useState<boolean>('closeai-changelog-open', () => false)
+const commandOpen = useState<boolean>('llm-gateway-command-open', () => false)
+const shortcutsOpen = useState<boolean>('llm-gateway-shortcuts-open', () => false)
+const changelogOpen = useState<boolean>('llm-gateway-changelog-open', () => false)
 
 watch(menus, items => setGlobalSidebarMenus({ bizMenus: items }), { immediate: true })
 
@@ -38,7 +38,7 @@ const changelogVersions = computed(() => [
   {
     version: 'v1.0.0',
     date: '2026-12-21',
-    title: text('CloseAI 算力网关控制面首版上线', 'CloseAI Compute Gateway Initial Release'),
+    title: text('llm-gateway 算力网关控制面首版上线', 'llm-gateway Compute Gateway Initial Release'),
     description: text('路线 B：Go 1.26 控制面 + Bifrost OSS v2.9.2 数据面多节点治理与审计闭环。', 'Route B: Go 1.26 control plane + Bifrost OSS v2.9.2 multi-node governance & auditing.'),
     changes: [
       { type: 'added' as const, text: text('实现团队模型包 ∪ 个人额外模型严格正交并集权限计算引擎与自动对账 Worker', 'Shipped orthogonal team-package ∪ key-extra union engine and reconcile worker') },
@@ -99,7 +99,7 @@ async function handleLogout() {
     :user="currentUser"
     :user-menu-items="userMenuItems"
     :on-logout="handleLogout"
-    :brand="{ label: 'CloseAI', icon: 'i-lucide-sparkles' }"
+    :brand="{ label: 'llm-gateway', icon: 'i-lucide-sparkles' }"
     tabs
     :pinned-tab-paths="['/']"
     :resolve-tab-key="resolveTabKey"

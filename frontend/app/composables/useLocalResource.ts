@@ -29,7 +29,7 @@ export function makeFieldMeta(
   }
 }
 
-export interface CloseAiLocalSourceOptions<Row extends Record<string, any>> {
+export interface GatewayLocalSourceOptions<Row extends Record<string, any>> {
   resource: string
   rows: MaybeRefOrGetter<Row[]>
   fields: FieldMetadata[]
@@ -38,8 +38,8 @@ export interface CloseAiLocalSourceOptions<Row extends Record<string, any>> {
   onDelete?: (id: number) => Promise<void>
 }
 
-export function createCloseAiLocalSource<Row extends Record<string, any>>(
-  options: CloseAiLocalSourceOptions<Row>
+export function createGatewayLocalSource<Row extends Record<string, any>>(
+  options: GatewayLocalSourceOptions<Row>
 ): QuerySource<Row> & {
   exportAll: (req: QueryRequest, onItem: (item: Row) => void, signal?: AbortSignal) => Promise<number>
   delete?: (id: number) => Promise<void>

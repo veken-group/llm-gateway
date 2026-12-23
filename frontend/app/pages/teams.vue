@@ -10,11 +10,11 @@ import {
   type TeamTreeNode
 } from '~/utils/teamTree'
 
-defineOptions({ name: 'CloseAiTeamsPage' })
+defineOptions({ name: 'LlmGatewayTeamsPage' })
 
 const { text } = useLibraryLocale()
 const route = useRoute()
-const api = useCloseAiApi()
+const api = useGatewayApi()
 const toast = useToast()
 const { setTabDirty } = useLayoutTabs()
 

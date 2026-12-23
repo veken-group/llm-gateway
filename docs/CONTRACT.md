@@ -1,4 +1,4 @@
-# CloseAI 系统接口与数据契约（CONTRACT）
+# llm-gateway 系统接口与数据契约（CONTRACT）
 
 > 本文档是 **后端（`backend/`）**、**前端（`frontend/`）**、**部署与运维（`deploy/` & `scripts/`）** 三线并行开发的唯一权威契约。所有实现必须严格遵循本文档的路径、字段名、状态码、数据库 Schema 与 Bifrost OSS v2.9.2 真实 API 规范。
 
@@ -106,9 +106,9 @@
        "request_reset_duration": "1m"
      },
      "metadata": {
-       "closeai_key_id": "1",
-       "closeai_team_id": "1",
-       "closeai_user_id": "1"
+       "llm_gateway_key_id": "1",
+       "llm_gateway_team_id": "1",
+       "llm_gateway_user_id": "1"
      }
    }
    ```
@@ -147,7 +147,7 @@
 
 ---
 
-## 2. 控制面 PostgreSQL DDL（`closeai` 数据库）
+## 2. 控制面 PostgreSQL DDL（`llm-gateway` 数据库）
 
 SQL 迁移文件位于 `backend/migrations/`，按版本前缀顺序执行（如 `000001_init.sql`），必须幂等且支持自动启动迁移 + `-migrate-only` 独立命令。
 
@@ -732,7 +732,8 @@ type Budget = {
   nextResetAt: string
   source: "bifrost" | "logs" | "unavailable"
 }
-type Usage = {
+type UsagePoint = {
+  timestamp: string
   requests: number
   inputTokens: number
   cachedTokens: number
@@ -740,6 +741,24 @@ type Usage = {
   totalTokens: number
   cacheHitRate: number
   cost: number
+}
+type Usage = {
+  requests: number
+  successRequests: number
+  errorRequests: number
+  rateLimited429: number
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  totalTokens: number
+  cacheHitRate: number
+  cost: number
+  avgLatencyMs: number
+  p95LatencyMs: number
+  avgRpm: number
+  avgTpm: number
+  interval: string
+  series: UsagePoint[]
 }
 type SelfBudget = {
   asOf: string
@@ -766,36 +785,36 @@ type SelfBudget = {
   } | null
   effective: Budget & { limitingScope: "key" | "team" | "none" }
   usage: {
-    period: Usage & { successRequests: number, errorRequests: number }
+    period: Usage
     last24h: Usage
   }
 }
 ```
 
 - 时间为 UTC RFC 3339。金额按 CNY 展示，沿用数据库数值，不做汇率转换。keyPrefix 仅含脱敏值。无团队时 team 为 null。
-- limit 取 CloseAI 配置。无上限时 unlimited 为 true，limit、remaining、utilization 均为 null，exceeded 为 false。有上限时 remaining 取 0 和 limit − spent 的较大值，spent ≥ limit 即超限。utilization 为 spent / limit，可大于 1。上限为零时，未消费取 0，已有消费取 1。
+- limit 取 llm-gateway 配置。无上限时 unlimited 为 true，limit、remaining、utilization 均为 null，exceeded 为 false。有上限时 remaining 取 0 和 limit − spent 的较大值，spent ≥ limit 即超限。utilization 为 spent / limit，可大于 1。上限为零时，未消费取 0，已有消费取 1。
 - effective 完整复制剩余额度较小的有限预算，持平选 key；只有一方有限时选该方；均无限时复制 key 并标记 none。团队与密钥的结算窗口可不同。
 - Bifrost 预算按主节点优先、节点 ID 升序匹配，同一绑定取最新创建的记录。以 created_at（缺失时 last_reset）为滚动起点。无预算记录时使用控制面实体创建时间及周期。空周期默认 1M，s/m/h/d/w/M/Q/Y 分别按秒、分钟、小时、天、7 天、30 天、90 天、365 天计算。
 - 若 windowStart 晚于 last_reset，忽略旧周期用量。优先取本期正数 current_usage，否则用本期正数日志成本补足；两者均为零且有预算记录时来源仍为 bifrost。无预算记录时使用 logs；无可用数据时标记 unavailable，spent 的零值不能证明未消费。仅对配置上限的团队汇总未吊销成员密钥的日志。
-- usage 只统计当前密钥，period 为 [key.budget.windowStart, asOf)，last24h 为 [asOf − 24h, asOf)。日志缺失时各项为零。inputTokens 不含缓存读取，cacheHitRate 为缓存读取量除以总提示量，无提示时取零。日志 cost 为零时按模型目录补价，故 period.cost 与预算 spent 可能不同。
+- usage 只统计当前密钥，period 为 [key.budget.windowStart, asOf)，last24h 为 [asOf − 24h, asOf)。日志缺失时各项为零且 series 为空数组。inputTokens 不含缓存读取，cacheHitRate 为缓存读取量除以总提示量，无提示时取零。last24h.series 固定按 1h 分桶返回 24 个连续时间点；period.series 按窗口跨度自适应分桶（最多 31 个时间点），供前端绘制迷你趋势图。日志 cost 为零时按模型目录补价，故 period.cost 与预算 spent 可能不同。
 
 ## 4. 统一端口与环境变量清单
 
 ### 4.1 容器内部与宿主机默认端口
 | 服务 | 容器名 | 容器端口 | 默认宿主机端口（可 `.env` 覆盖） | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| Frontend + Nginx 入口 | `closeai-portal` | `80` | `CLOSEAI_WEB_PORT=18080` | 管理后台 SPA + `/api/v1/*` 反代 + `/v1/*` & `/anthropic/*` 推理反代 |
-| Bifrost OSS v2.9.2 | `closeai-bifrost` | `8080` | `CLOSEAI_GATEWAY_PORT=18081` | 数据面直连入口（OpenAI/Anthropic 协议） |
-| Go 控制面后端 | `closeai-backend` | `8090` | 仅内部网络（或 `127.0.0.1:18090`） | REST API + 同步/对账 Worker |
-| PostgreSQL 17 | `closeai-postgres` | `5432` | 仅内部网络 | 同时托管 `closeai` 与 `bifrost` 两库 |
-| Mock 上游 LLM | `closeai-mock-llm` | `18091` | 仅内部网络 | 零费用端到端验收专用（支持非流式/SSE/Tool Calls/Cached Tokens） |
+| Frontend + Nginx 入口 | `llm-gateway-portal` | `80` | `LLM_GATEWAY_WEB_PORT=18080` | 管理后台 SPA + `/api/v1/*` 反代 + `/v1/*` & `/anthropic/*` 推理反代 |
+| Bifrost OSS v2.9.2 | `llm-gateway-bifrost` | `8080` | `LLM_GATEWAY_GATEWAY_PORT=18081` | 数据面直连入口（OpenAI/Anthropic 协议） |
+| Go 控制面后端 | `llm-gateway-backend` | `8090` | 仅内部网络（或 `127.0.0.1:18090`） | REST API + 同步/对账 Worker |
+| PostgreSQL 17 | `llm-gateway-postgres` | `5432` | 仅内部网络 | 同时托管 `llm-gateway` 与 `bifrost` 两库 |
+| Mock 上游 LLM | `llm-gateway-mock-llm` | `18091` | 仅内部网络 | 零费用端到端验收专用（支持非流式/SSE/Tool Calls/Cached Tokens） |
 
 ### 4.2 必填环境变量（`.env.example` 提供模板，严禁代码硬编码）
 - `POSTGRES_USER`、`POSTGRES_PASSWORD`
-- `CLOSEAI_DB_DSN`（连接 `closeai` 库）、`CLOSEAI_BIFROST_LOGS_DSN`（只读连接 `bifrost` 库）
-- `CLOSEAI_JWT_ACCESS_SECRET`、`CLOSEAI_JWT_REFRESH_SECRET`（>= 32 字节随机串）
-- `CLOSEAI_MASTER_KEY`（32 字节 hex/base64，用于 AES-256-GCM 加密上游 API Key 与节点密码）
-- `CLOSEAI_ADMIN_USERNAME`、`CLOSEAI_ADMIN_PASSWORD`（首次启动数据库无管理员时引导创建）
+- `LLM_GATEWAY_DB_DSN`（连接 `llm-gateway` 库）、`LLM_GATEWAY_BIFROST_LOGS_DSN`（只读连接 `bifrost` 库）
+- `LLM_GATEWAY_JWT_ACCESS_SECRET`、`LLM_GATEWAY_JWT_REFRESH_SECRET`（>= 32 字节随机串）
+- `LLM_GATEWAY_MASTER_KEY`（32 字节 hex/base64，用于 AES-256-GCM 加密上游 API Key 与节点密码）
+- `LLM_GATEWAY_ADMIN_USERNAME`、`LLM_GATEWAY_ADMIN_PASSWORD`（首次启动数据库无管理员时引导创建）
 - `BIFROST_ENCRYPTION_KEY`、`BIFROST_ADMIN_USERNAME`、`BIFROST_ADMIN_PASSWORD`
-- `CLOSEAI_DEFAULT_NODE_NAME`、`CLOSEAI_DEFAULT_NODE_URL`（如 `http://bifrost:8080`，首次启动若无节点则自动注册默认主节点）
-- `CLOSEAI_WEB_PORT`（默认 `18080`）、`CLOSEAI_GATEWAY_PORT`（默认 `18081`）
+- `LLM_GATEWAY_DEFAULT_NODE_NAME`、`LLM_GATEWAY_DEFAULT_NODE_URL`（如 `http://bifrost:8080`，首次启动若无节点则自动注册默认主节点）
+- `LLM_GATEWAY_WEB_PORT`（默认 `18080`）、`LLM_GATEWAY_GATEWAY_PORT`（默认 `18081`）

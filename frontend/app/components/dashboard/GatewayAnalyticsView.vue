@@ -7,7 +7,7 @@ import type {
   UsageOverviewDTO,
   UsageTimePointDTO
 } from '~/types/api'
-import type { CloseAiNavLink } from '~/composables/useCloseAiNavigation'
+import type { GatewayNavLink } from '~/composables/useGatewayNavigation'
 
 const props = defineProps<{
   loading: boolean
@@ -17,7 +17,7 @@ const props = defineProps<{
   points: UsageTimePointDTO[]
   nodes: GatewayNodeDTO[]
   recentLogs: AuditLogSummaryDTO[]
-  shortcuts: CloseAiNavLink[]
+  shortcuts: GatewayNavLink[]
 }>()
 
 const emit = defineEmits<{

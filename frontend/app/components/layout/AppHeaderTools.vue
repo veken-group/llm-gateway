@@ -15,14 +15,14 @@ const props = withDefaults(defineProps<{
 
 const { text, locale } = useLibraryLocale()
 const { setLocale } = useI18n()
-const { allLinks } = useCloseAiNavigation()
-const { items: alertItems, refreshAlerts, markRead, markAllRead, clearRead } = useCloseAiAlerts()
+const { allLinks } = useGatewayNavigation()
+const { items: alertItems, refreshAlerts, markRead, markAllRead, clearRead } = useGatewayAlerts()
 const app = useApp()
 const theme = useTheme()
 
-const commandOpen = useState<boolean>('closeai-command-open', () => false)
-const shortcutsOpen = useState<boolean>('closeai-shortcuts-open', () => false)
-const changelogOpen = useState<boolean>('closeai-changelog-open', () => false)
+const commandOpen = useState<boolean>('llm-gateway-command-open', () => false)
+const shortcutsOpen = useState<boolean>('llm-gateway-shortcuts-open', () => false)
+const changelogOpen = useState<boolean>('llm-gateway-changelog-open', () => false)
 
 const notificationCategories = computed(() => [
   { key: 'node', label: text('节点', 'Nodes') },

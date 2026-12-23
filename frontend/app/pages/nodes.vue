@@ -5,11 +5,11 @@ import type { ResourceCardView } from '#v/types'
 import type { DescriptionItem } from '#v/components/data/DescriptionList.vue'
 import type { GatewayNodeDTO } from '~/types/api'
 
-defineOptions({ name: 'CloseAiNodesPage' })
+defineOptions({ name: 'LlmGatewayNodesPage' })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
-const { refreshAlerts } = useCloseAiAlerts()
+const api = useGatewayApi()
+const { refreshAlerts } = useGatewayAlerts()
 const toast = useToast()
 
 const nodes = ref<GatewayNodeDTO[]>([])
@@ -71,8 +71,8 @@ const fields = [
   makeFieldMeta('lastHealthCheckAt', 'datetime')
 ]
 
-const source = createCloseAiLocalSource<GatewayNodeDTO>({
-  resource: 'closeai-nodes',
+const source = createGatewayLocalSource<GatewayNodeDTO>({
+  resource: 'llm-gateway-nodes',
   rows: filteredRows,
   fields,
   onLoad: fetchNodes,
@@ -287,7 +287,7 @@ function rowMenuItems(row: GatewayNodeDTO): DropdownMenuItem[] {
       :source="source"
       :columns="columns"
       :title="text('Bifrost OSS 网关节点', 'Bifrost Gateway Nodes')"
-      settings-key="closeai:nodes"
+      settings-key="llm-gateway:nodes"
       :card-view="cardView"
       :search-fields="['name', 'baseUrl', 'version']"
       :filter-choices="filterChoices"

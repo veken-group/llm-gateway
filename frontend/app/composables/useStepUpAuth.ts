@@ -2,10 +2,10 @@
 let tickTimer: ReturnType<typeof setInterval> | null = null
 
 export function useStepUpAuth() {
-  const api = useCloseAiApi()
-  const token = useState<string>('closeai-step-up-token', () => '')
-  const expiresAtMs = useState<number>('closeai-step-up-expires-ms', () => 0)
-  const nowMs = useState<number>('closeai-step-up-now-ms', () => Date.now())
+  const api = useGatewayApi()
+  const token = useState<string>('llm-gateway-step-up-token', () => '')
+  const expiresAtMs = useState<number>('llm-gateway-step-up-expires-ms', () => 0)
+  const nowMs = useState<number>('llm-gateway-step-up-now-ms', () => Date.now())
 
   function stopTicker() {
     if (tickTimer) {

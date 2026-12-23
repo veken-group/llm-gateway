@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineOptions({ name: 'CloseAiUsersRedirectPage' })
+defineOptions({ name: 'LlmGatewayUsersRedirectPage' })
 
 const route = useRoute()
 

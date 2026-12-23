@@ -3,6 +3,11 @@ const clipboardUtilPath = decodeURIComponent(
 ).replace(/^\/([A-Za-z]:)/, '$1')
 
 export default defineNuxtConfig({
+  app: {
+    head: {
+      title: 'llm-gateway'
+    }
+  },
   modules: [
     'v-nuxt-ui',
     '@nuxt/ui',

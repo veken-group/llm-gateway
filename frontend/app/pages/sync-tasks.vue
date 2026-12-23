@@ -4,11 +4,11 @@ import type { QueryMetadata, QueryRequest, QuerySource, ResourcePermission } fro
 import type { DescriptionItem } from '#v/components/data/DescriptionList.vue'
 import type { GatewayNodeDTO, SyncTaskDTO } from '~/types/api'
 
-defineOptions({ name: 'CloseAiSyncTasksPage' })
+defineOptions({ name: 'LlmGatewaySyncTasksPage' })
 
 const { text } = useLibraryLocale()
-const api = useCloseAiApi()
-const { refreshAlerts } = useCloseAiAlerts()
+const api = useGatewayApi()
+const { refreshAlerts } = useGatewayAlerts()
 const toast = useToast()
 
 const nodes = ref<GatewayNodeDTO[]>([])
@@ -64,7 +64,7 @@ const tasksSource: QuerySource<SyncTaskDTO> = {
   async permissions(): Promise<ResourcePermission> {
     const colGrant = { view: true, create: false, edit: false, export: false, filter: false, sort: false }
     return {
-      resource: 'closeai-sync-tasks',
+      resource: 'llm-gateway-sync-tasks',
       controlled: false,
       rowControlled: false,
       actions: { view: true, create: false, edit: false, delete: false, export: false },
@@ -186,7 +186,7 @@ onMounted(async () => {
       :source="tasksSource"
       :columns="columns"
       :title="text('异步同步任务队列', 'Sync Task Queue')"
-      settings-key="closeai:sync-tasks"
+      settings-key="llm-gateway:sync-tasks"
       :row-menu-items="rowMenuItems"
       :selectable="false"
       read-only

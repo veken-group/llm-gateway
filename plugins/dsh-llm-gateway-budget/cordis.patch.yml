@@ -1,0 +1,3 @@
+- insert:
+    - id: llm-gateway-budget
+      name: dsh-llm-gateway-budget

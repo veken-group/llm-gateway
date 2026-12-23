@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { ContentNavigationLink } from '@nuxt/ui'
 
-defineOptions({ name: 'CloseAiSettingsPage' })
+defineOptions({ name: 'LlmGatewaySettingsPage' })
 
 type SectionKey = 'appearance' | 'account' | 'endpoints'
 
 const { text, locale } = useLibraryLocale()
 const { setLocale } = useI18n()
-const session = useCloseAiSession()
+const session = useGatewaySession()
 const app = useApp()
 const config = useRuntimeConfig()
 
@@ -235,7 +235,7 @@ async function handleLogout() {
 
             <VSettingsSection
               :title="text('Claude Code 快速配置示例', 'Claude Code Quick Setup')"
-              :description="text('在终端导出以下环境变量即可接入 CloseAI 算力网关。', 'Export these environment variables in your shell to connect Claude Code.')"
+              :description="text('在终端导出以下环境变量即可接入 llm-gateway 算力网关。', 'Export these environment variables in your shell to connect Claude Code.')"
             >
               <div class="py-4">
                 <pre class="overflow-x-auto rounded-lg border border-default bg-muted/30 p-3.5 font-mono text-xs leading-6 text-highlighted">{{ claudeCodeEnvSnippet }}</pre>

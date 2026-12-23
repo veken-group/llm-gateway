@@ -1,11 +1,11 @@
 export default defineNuxtRouteMiddleware(async (to) => {
   if (!import.meta.client) return
 
-  const session = useCloseAiSession()
+  const session = useGatewaySession()
   const isLoginRoute = to.path === '/login'
 
   if (!session.authenticated.value) {
-    const raw = window.localStorage.getItem('closeai-admin-session')
+    const raw = window.localStorage.getItem('llm-gateway-admin-session')
     if (raw) {
       try {
         await session.loadIdentity()
