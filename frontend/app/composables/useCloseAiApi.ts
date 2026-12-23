@@ -424,8 +424,8 @@ export function formatTokens(n: number | null | undefined): string {
 
 export function formatUsd(n: number | null | undefined): string {
   const val = Number(n || 0)
-  if (val > 0 && val < 0.0001) return '<$0.0001'
-  return `$${val.toFixed(4)}`
+  if (val > 0 && val < 0.0001) return '<¥0.0001'
+  return `¥${val.toFixed(4)}`
 }
 
 export function formatPercent(rate: number | null | undefined): string {

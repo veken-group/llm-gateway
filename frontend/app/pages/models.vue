@@ -141,7 +141,7 @@ const columns = computed<TableColumn<ModelDTO>[]>(() => [
   { accessorKey: 'fullModelName', header: text('调用全称 (provider/model)', 'Full Model Name'), size: 240 },
   { accessorKey: 'providerName', header: 'Provider', size: 150 },
   { accessorKey: 'contextWindow', header: text('上下文窗口', 'Context'), size: 120 },
-  { accessorKey: 'inputPricePer1m', header: text('定价 ($/1M In / Cache / Out)', 'Pricing ($/1M)'), size: 200 },
+  { accessorKey: 'inputPricePer1m', header: text('定价 (¥/1M In / Cache / Out)', 'Pricing (¥/1M)'), size: 200 },
   { accessorKey: 'isActive', header: text('状态', 'Status'), size: 100 }
 ])
 
@@ -164,9 +164,9 @@ const detailItems = computed<DescriptionItem<ModelDTO>[]>(() => [
   { key: 'upstreamModel', label: text('上游模型 ID', 'Upstream Model') },
   { key: 'contextWindow', label: text('上下文窗口', 'Context Window'), format: v => `${Number(v || 0).toLocaleString()} tokens` },
   { key: 'isActive', label: text('状态', 'Active') },
-  { key: 'inputPricePer1m', label: text('输入单价', 'Input $/1M'), format: v => `$${v}` },
-  { key: 'cachedPricePer1m', label: text('缓存单价', 'Cached $/1M'), format: v => `$${v}` },
-  { key: 'outputPricePer1m', label: text('输出单价', 'Output $/1M'), format: v => `$${v}` },
+  { key: 'inputPricePer1m', label: text('输入单价', 'Input ¥/1M'), format: v => `¥${v}` },
+  { key: 'cachedPricePer1m', label: text('缓存单价', 'Cached ¥/1M'), format: v => `¥${v}` },
+  { key: 'outputPricePer1m', label: text('输出单价', 'Output ¥/1M'), format: v => `¥${v}` },
   { key: 'updatedAt', label: text('更新时间', 'Updated'), format: v => formatTime(String(v || '')) }
 ])
 
@@ -373,21 +373,21 @@ function rowMenuItems(row: ModelDTO): DropdownMenuItem[] {
                 <UIcon name="i-lucide-coins" class="size-3.5" />
               </span>
               <h3 class="text-xs font-semibold text-highlighted">
-                {{ text('三分项 Token 定价（USD / 1M）', '3-Bucket Token Pricing (USD / 1M)') }}
+                {{ text('三分项 Token 定价（¥ / 1M）', '3-Bucket Token Pricing (¥ / 1M)') }}
               </h3>
             </header>
             <dl class="grid grid-cols-3 gap-4 p-4 text-xs tabular-nums">
               <div>
                 <dt class="text-muted">{{ text('新增输入', 'Input') }}</dt>
-                <dd class="mt-1 font-mono text-sm font-semibold text-highlighted">${{ row.original.inputPricePer1m }}</dd>
+                <dd class="mt-1 font-mono text-sm font-semibold text-highlighted">¥{{ row.original.inputPricePer1m }}</dd>
               </div>
               <div>
                 <dt class="text-muted">{{ text('缓存读取', 'Cached') }}</dt>
-                <dd class="mt-1 font-mono text-sm font-semibold text-success">${{ row.original.cachedPricePer1m }}</dd>
+                <dd class="mt-1 font-mono text-sm font-semibold text-success">¥{{ row.original.cachedPricePer1m }}</dd>
               </div>
               <div>
                 <dt class="text-muted">{{ text('模型输出', 'Output') }}</dt>
-                <dd class="mt-1 font-mono text-sm font-semibold text-primary">${{ row.original.outputPricePer1m }}</dd>
+                <dd class="mt-1 font-mono text-sm font-semibold text-primary">¥{{ row.original.outputPricePer1m }}</dd>
               </div>
             </dl>
           </section>
@@ -428,7 +428,7 @@ function rowMenuItems(row: ModelDTO): DropdownMenuItem[] {
           <VCopyableText :value="row.original.fullModelName" mono class="text-xs" />
           <div class="flex items-center justify-between border-t border-default pt-2 text-xs tabular-nums text-muted">
             <span>{{ formatTokens(row.original.contextWindow) }} ctx</span>
-            <span class="font-mono">${{ row.original.inputPricePer1m }} / ${{ row.original.cachedPricePer1m }} / ${{ row.original.outputPricePer1m }}</span>
+            <span class="font-mono">¥{{ row.original.inputPricePer1m }} / ¥{{ row.original.cachedPricePer1m }} / ¥{{ row.original.outputPricePer1m }}</span>
           </div>
         </div>
       </template>
@@ -502,13 +502,13 @@ function rowMenuItems(row: ModelDTO): DropdownMenuItem[] {
           </div>
 
           <div class="grid grid-cols-3 gap-3">
-            <UFormField name="inputPricePer1m" :label="text('输入 $/1M', 'Input $/1M')">
+            <UFormField name="inputPricePer1m" :label="text('输入 ¥/1M', 'Input ¥/1M')">
               <UInput v-model.number="formState.inputPricePer1m" type="number" step="0.01" class="w-full tabular-nums" />
             </UFormField>
-            <UFormField name="cachedPricePer1m" :label="text('缓存 $/1M', 'Cached $/1M')">
+            <UFormField name="cachedPricePer1m" :label="text('缓存 ¥/1M', 'Cached ¥/1M')">
               <UInput v-model.number="formState.cachedPricePer1m" type="number" step="0.01" class="w-full tabular-nums" />
             </UFormField>
-            <UFormField name="outputPricePer1m" :label="text('输出 $/1M', 'Output $/1M')">
+            <UFormField name="outputPricePer1m" :label="text('输出 ¥/1M', 'Output ¥/1M')">
               <UInput v-model.number="formState.outputPricePer1m" type="number" step="0.01" class="w-full tabular-nums" />
             </UFormField>
           </div>

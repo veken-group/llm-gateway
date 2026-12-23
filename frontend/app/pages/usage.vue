@@ -133,7 +133,7 @@ const kpiItems = computed<KpiStripItem[]>(() => {
       delta: formatLatency(s?.p95LatencyMs),
       trend: 'flat',
       hint: `Avg ${formatLatency(s?.avgLatencyMs)} · RPM ${(s?.avgRpm || 0).toFixed(1)}`,
-      icon: 'i-lucide-dollar-sign',
+      icon: 'i-lucide-coins',
       sparkline: points.value.map(p => p.costUsd),
       sparklineColor: 'neutral'
     }

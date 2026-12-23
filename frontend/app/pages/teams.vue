@@ -462,7 +462,7 @@ async function refreshAll() {
                 <div class="px-3.5 py-2.5">
                   <dt class="text-[11px] text-dimmed">{{ text('团队预算上限', 'Budget Cap') }}</dt>
                   <dd class="mt-1 font-mono text-sm font-semibold text-highlighted tabular-nums">
-                    {{ activeTeam.budgetUsd != null ? `$${activeTeam.budgetUsd} / ${activeTeam.budgetResetDuration}` : text('不限', 'Unlimited') }}
+                    {{ activeTeam.budgetUsd != null ? `¥${activeTeam.budgetUsd} / ${activeTeam.budgetResetDuration}` : text('不限', 'Unlimited') }}
                   </dd>
                 </div>
                 <div class="px-3.5 py-2.5">
@@ -698,7 +698,7 @@ async function refreshAll() {
           </UFormField>
 
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <UFormField name="budgetUsd" :label="text('预算上限 (USD，留空不限)', 'Budget USD')">
+            <UFormField name="budgetUsd" :label="text('预算上限 (¥，留空不限)', 'Budget (¥)')">
               <UInput v-model="teamForm.budgetUsd" type="number" step="1" placeholder="e.g. 500" class="w-full tabular-nums" />
             </UFormField>
             <UFormField name="budgetResetDuration" :label="text('预算重置周期', 'Reset Duration')">

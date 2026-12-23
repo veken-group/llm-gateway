@@ -222,7 +222,7 @@ const detailItems = computed<DescriptionItem<VirtualKeyDTO>[]>(() => [
   { key: 'keyPrefix', label: text('脱敏前缀', 'Masked Prefix') },
   { key: 'userDisplayName', label: text('所属人员', 'User') },
   { key: 'teamName', label: text('绑定团队', 'Team'), format: v => String(v || text('无团队', 'No team')) },
-  { key: 'budgetUsd', label: text('预算上限', 'Budget'), format: (v, r) => v != null ? `$${v} / ${r.budgetResetDuration}` : text('不限', 'Unlimited') },
+  { key: 'budgetUsd', label: text('预算上限', 'Budget'), format: (v, r) => v != null ? `¥${v} / ${r.budgetResetDuration}` : text('不限', 'Unlimited') },
   { key: 'tpmLimit', label: 'TPM / RPM', format: (_v, r) => `${r.tpmLimit != null ? formatTokens(r.tpmLimit) : '∞'} / ${r.rpmLimit != null ? r.rpmLimit : '∞'}` },
   { key: 'syncStatus', label: text('同步状态', 'Sync Status') },
   { key: 'lastSyncedAt', label: text('上次同步', 'Last Synced'), format: v => formatTime(String(v || '')) },
@@ -698,7 +698,7 @@ function expansionNav(id: number) {
       <template #budgetUsd-cell="{ row }">
         <div class="text-xs tabular-nums">
           <div class="font-medium text-highlighted">
-            {{ row.original.budgetUsd != null ? `$${row.original.budgetUsd} / ${row.original.budgetResetDuration}` : text('预算不限', 'Unlimited') }}
+            {{ row.original.budgetUsd != null ? `¥${row.original.budgetUsd} / ${row.original.budgetResetDuration}` : text('预算不限', 'Unlimited') }}
           </div>
           <div class="font-mono text-[11px] text-muted">
             TPM {{ row.original.tpmLimit != null ? formatTokens(row.original.tpmLimit) : '∞' }} · RPM {{ row.original.rpmLimit != null ? row.original.rpmLimit : '∞' }}
@@ -1070,7 +1070,7 @@ function expansionNav(id: number) {
           </UFormField>
 
           <div class="grid grid-cols-3 gap-3">
-            <UFormField name="budgetUsd" :label="text('预算 ($)', 'Budget USD')">
+            <UFormField name="budgetUsd" :label="text('预算 (¥)', 'Budget (¥)')">
               <UInput v-model="keyForm.budgetUsd" type="number" step="1" placeholder="Optional" class="w-full tabular-nums" />
             </UFormField>
             <UFormField name="tpmLimit" :label="text('TPM 限流', 'TPM Limit')">
