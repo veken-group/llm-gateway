@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/closeai/backend/internal/config"
-	"github.com/closeai/backend/internal/crypto"
-	. "github.com/closeai/backend/internal/domain"
-	"github.com/closeai/backend/internal/service"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/llm-gateway/backend/internal/config"
+	"github.com/llm-gateway/backend/internal/crypto"
+	. "github.com/llm-gateway/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/service"
 	"github.com/ronannnn/infra/components/i18n"
 	"github.com/ronannnn/infra/data/validation"
 	ih "github.com/ronannnn/infra/http"
@@ -334,7 +334,10 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 						return
 					}
 					reason, _ := in["reason"].(string)
-					stepToken := r.Header.Get("X-CloseAI-Step-Up-Token")
+					stepToken := r.Header.Get("X-LLM-Gateway-Step-Up-Token")
+					if stepToken == "" {
+						stepToken = r.Header.Get("X-CloseAI-Step-Up-Token")
+					}
 					data, err = stepUp.RevealVirtualKey(ctx, s, uid, keyID, stepToken, reason, clientIP, r.UserAgent())
 				case "audits":
 					data, err = stepUp.ListRevealAudits(ctx, r.URL.Query())

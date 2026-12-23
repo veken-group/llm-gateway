@@ -4,14 +4,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/closeai/backend/internal/adapter/bifrost"
-	"github.com/closeai/backend/internal/config"
-	"github.com/closeai/backend/internal/handler"
-	"github.com/closeai/backend/internal/service"
-	"github.com/closeai/backend/internal/worker"
-	"github.com/closeai/backend/migrations"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/llm-gateway/backend/internal/adapter/bifrost"
+	"github.com/llm-gateway/backend/internal/config"
+	"github.com/llm-gateway/backend/internal/handler"
+	"github.com/llm-gateway/backend/internal/service"
+	"github.com/llm-gateway/backend/internal/worker"
+	"github.com/llm-gateway/backend/migrations"
 	"github.com/ronannnn/infra/components/log"
 	"github.com/ronannnn/infra/http/server"
 	"gorm.io/driver/postgres"
@@ -39,10 +39,11 @@ func run() error {
 		return e
 	}
 	defer l.Sync()
-	if os.Getenv("CLOSEAI_DB_DSN") == "" {
-		return fmt.Errorf("CLOSEAI_DB_DSN required")
+	dsn := config.DatabaseDSN()
+	if dsn == "" {
+		return fmt.Errorf("LLM_GATEWAY_DB_DSN required")
 	}
-	d, e := gorm.Open(postgres.Open(os.Getenv("CLOSEAI_DB_DSN")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	d, e := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if e != nil {
 		return fmt.Errorf("control database unavailable")
 	}

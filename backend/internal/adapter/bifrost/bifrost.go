@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	. "github.com/closeai/backend/internal/adapter"
-	. "github.com/closeai/backend/internal/domain"
+	. "github.com/llm-gateway/backend/internal/adapter"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"net/http"
 	"net/url"
 	"sort"
@@ -99,11 +99,16 @@ func (a *BifrostAdapter) SyncProviderPricing(ctx context.Context, p Provider, mo
 		}
 		return err
 	}
-	prefix := "closeai:" + p.Name + ":"
+	prefix := "llm-gateway:" + p.Name + ":"
+	legacyPrefix := "closeai:" + p.Name + ":"
 	existing := map[string]string{}
+	var stale []string
 	for _, o := range list.Overrides {
-		if strings.HasPrefix(o.Name, prefix) {
-			existing[o.Name] = path + "/" + url.PathEscape(o.ID)
+		endpoint := path + "/" + url.PathEscape(o.ID)
+		if strings.HasPrefix(o.Name, legacyPrefix) {
+			stale = append(stale, endpoint)
+		} else if strings.HasPrefix(o.Name, prefix) {
+			existing[o.Name] = endpoint
 		}
 	}
 	for _, m := range models {
@@ -130,7 +135,11 @@ func (a *BifrostAdapter) SyncProviderPricing(ctx context.Context, p Provider, mo
 			return err
 		}
 	}
+	// Keep legacy prices until all replacements have been written successfully.
 	for _, endpoint := range existing {
+		stale = append(stale, endpoint)
+	}
+	for _, endpoint := range stale {
 		if err := a.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !isStatus(err, http.StatusNotFound) {
 			return err
 		}
@@ -273,10 +282,10 @@ func body(p Policy) M {
 	for _, n := range names {
 		configs = append(configs, M{"provider": n, "weight": 1.0, "allowed_models": groups[n], "key_ids": []string{"*"}})
 	}
-	meta := M{"closeai_key_id": fmt.Sprint(k.Id), "closeai_user_id": fmt.Sprint(k.UserId)}
+	meta := M{"llm_gateway_key_id": fmt.Sprint(k.Id), "llm_gateway_user_id": fmt.Sprint(k.UserId)}
 	b := M{"name": k.Alias, "description": k.Description, "team_id": nil, "allow_all_providers": false, "disable_content_logging": false, "provider_configs": configs, "is_active": k.IsActive, "metadata": meta}
 	if k.TeamId != nil {
-		meta["closeai_team_id"] = fmt.Sprint(*k.TeamId)
+		meta["llm_gateway_team_id"] = fmt.Sprint(*k.TeamId)
 		b["team_id"] = p.TeamID
 	}
 	limits(b, k.BudgetUsd, k.BudgetResetDuration, k.TpmLimit, k.RpmLimit)

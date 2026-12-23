@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/closeai/backend/internal/adapter"
-	. "github.com/closeai/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/adapter"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -123,13 +123,17 @@ func TestSyncProviderPricing(t *testing.T) {
 		switch key {
 		case "GET " + path:
 			fmt.Fprint(w, `{"pricing_overrides":[
- {"id":"1","name":"closeai:up:m"},
- {"id":"2","name":"closeai:up:off"},
- {"id":"3","name":"closeai:up:free"},
- {"id":"4","name":"closeai:up:gone"},
+ {"id":"1","name":"llm-gateway:up:m"},
+ {"id":"2","name":"llm-gateway:up:off"},
+ {"id":"3","name":"llm-gateway:up:free"},
+ {"id":"4","name":"llm-gateway:up:gone"},
  {"id":"5","name":"manual"},
- {"id":"6","name":"closeai:up2:m"}]}`)
-		case "DELETE " + path + "/2", "DELETE " + path + "/3":
+ {"id":"7","name":"closeai:up:new"},
+ {"id":"8","name":"closeai:up:m"},
+ {"id":"10","name":"closeai:up:new"},
+ {"id":"9","name":"closeai:up2:m"},
+ {"id":"6","name":"llm-gateway:up2:m"}]}`)
+		case "DELETE " + path + "/2", "DELETE " + path + "/3", "DELETE " + path + "/7", "DELETE " + path + "/8", "DELETE " + path + "/10":
 		case "DELETE " + path + "/4":
 			w.WriteHeader(404)
 		case "POST " + path, "PUT " + path + "/1":
@@ -141,7 +145,7 @@ func TestSyncProviderPricing(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 				t.Error(err)
 			}
-			want := M{"name": "closeai:up:" + model, "scope_kind": "provider", "provider_id": "up", "match_type": "exact", "pattern": model,
+			want := M{"name": "llm-gateway:up:" + model, "scope_kind": "provider", "provider_id": "up", "match_type": "exact", "pattern": model,
 				"request_types": []any{"chat_completion", "responses", "embedding", "rerank"},
 				"patch":         M{"input_cost_per_token": 2e-6, "cache_read_input_token_cost": 4e-8, "output_cost_per_token": 8e-6}}
 			if !reflect.DeepEqual(got, want) {
@@ -165,7 +169,7 @@ func TestSyncProviderPricing(t *testing.T) {
 	if err := a.SyncProviderPricing(t.Context(), Provider{Name: "up"}, models); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"GET " + path, "POST " + path, "PUT " + path + "/1", "DELETE " + path + "/2", "DELETE " + path + "/3", "DELETE " + path + "/4"} {
+	for _, key := range []string{"GET " + path, "POST " + path, "PUT " + path + "/1", "DELETE " + path + "/2", "DELETE " + path + "/3", "DELETE " + path + "/7", "DELETE " + path + "/8", "DELETE " + path + "/10", "DELETE " + path + "/4"} {
 		if _, ok := calls.Load(key); !ok {
 			t.Errorf("missing %s", key)
 		}
@@ -186,5 +190,13 @@ func TestPricingEndpointErrors(t *testing.T) {
 		if (err == nil) != (status == 404) {
 			t.Errorf("status %d: %v", status, err)
 		}
+	}
+}
+
+func TestVirtualKeyMetadata(t *testing.T) {
+	team := int64(3)
+	got := body(adapter.Policy{Key: VirtualKey{Id: 1, UserId: 2, TeamId: &team}})["metadata"]
+	if !reflect.DeepEqual(got, M{"llm_gateway_key_id": "1", "llm_gateway_user_id": "2", "llm_gateway_team_id": "3"}) {
+		t.Fatalf("metadata: %#v", got)
 	}
 }

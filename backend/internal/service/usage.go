@@ -2,7 +2,7 @@ package service
 
 import (
 	"fmt"
-	. "github.com/closeai/backend/internal/domain"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"gorm.io/gorm"
 	"math"
 	"net/url"

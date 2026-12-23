@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/closeai/backend/internal/adapter"
-	"github.com/closeai/backend/internal/adapter/mock"
-	"github.com/closeai/backend/internal/config"
-	. "github.com/closeai/backend/internal/domain"
-	"github.com/closeai/backend/internal/service"
-	"github.com/closeai/backend/migrations"
 	"github.com/glebarez/sqlite"
+	"github.com/llm-gateway/backend/internal/adapter"
+	"github.com/llm-gateway/backend/internal/adapter/mock"
+	"github.com/llm-gateway/backend/internal/config"
+	. "github.com/llm-gateway/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/service"
+	"github.com/llm-gateway/backend/migrations"
 	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -25,6 +25,15 @@ import (
 	"testing"
 	"time"
 )
+
+type recoveryGateway struct {
+	*mock.Gateway
+	remote adapter.Remote
+}
+
+func (g recoveryGateway) ListVirtualKeys(context.Context) ([]adapter.Remote, error) {
+	return []adapter.Remote{g.remote}, nil
+}
 
 type fakeLogs struct{ service.Logs }
 
@@ -82,7 +91,7 @@ func TestPostgres(t *testing.T) {
 }
 func exercise(t *testing.T, d *gorm.DB) {
 	for k, v := range map[string]string{"ADMIN_USERNAME": "tester", "ADMIN_PASSWORD": rand.Text(), "MASTER_KEY": fmt.Sprintf("%x", []byte(rand.Text() + rand.Text())[:32]), "JWT_ACCESS_SECRET": rand.Text() + rand.Text(), "JWT_REFRESH_SECRET": rand.Text() + rand.Text(), "DB_DSN": "test", "DEFAULT_NODE_NAME": "test", "DEFAULT_NODE_URL": "http://node"} {
-		t.Setenv("CLOSEAI_"+k, v)
+		t.Setenv("LLM_GATEWAY_"+k, v)
 	}
 	c, e := config.Load()
 	if e != nil {
@@ -211,6 +220,26 @@ func exercise(t *testing.T, d *gorm.DB) {
 		}
 	}
 	post("nodes/1/health-check", "")
+	localKey := g.Policies["1"].Key
+	factory := s.Factory
+	for _, meta := range []M{
+		{"llm_gateway_key_id": "1", "llm_gateway_user_id": localKey.UserId, "closeai_key_id": "99", "closeai_user_id": "99"},
+		{"closeai_key_id": "1", "closeai_user_id": fmt.Sprint(localKey.UserId)},
+	} {
+		if err := d.Exec("UPDATE virtual_key_node_bindings SET external_vk_id='' WHERE virtual_key_id=1 AND gateway_node_id=1").Error; err != nil {
+			t.Fatal(err)
+		}
+		s.Factory = func(GatewayNode, string) adapter.GatewayAdapter {
+			return recoveryGateway{g, adapter.Remote{ID: "1", Name: localKey.Alias, Metadata: meta}}
+		}
+		before := g.Values["1"]
+		post("nodes/1/reconcile", "")
+		var binding VirtualKeyNodeBinding
+		if err := d.Where("virtual_key_id=1 AND gateway_node_id=1").Take(&binding).Error; err != nil || binding.ExternalVkId != "1" || g.Values["1"] != before {
+			t.Fatalf("expected recovery without reissuing key for %v: %v", meta, err)
+		}
+	}
+	s.Factory = factory
 	g.Policies["1"] = adapter.Policy{Models: []string{"incorrect"}}
 	post("nodes/1/reconcile", "")
 	expect("1", "up/b,up/c")
@@ -356,7 +385,7 @@ func exercise(t *testing.T, d *gorm.DB) {
 	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, nil, 403); errObj["reason"] != "auth.step_up_required" {
 		t.Fatalf("expected step_up_required, got %#v", errObj)
 	}
-	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": token}, 403); errObj["reason"] != "auth.step_up_required" {
+	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-LLM-Gateway-Step-Up-Token": token}, 403); errObj["reason"] != "auth.step_up_required" {
 		t.Fatalf("expected access JWT rejected as step-up token, got %#v", errObj)
 	}
 	// Wrong password returns 403 (not 401) so console session isn't logged out
@@ -370,7 +399,7 @@ func exercise(t *testing.T, d *gorm.DB) {
 		t.Fatalf("unexpected step-up response: %#v hdr=%v", stepRes, stepHdr)
 	}
 	// Reveal key with valid step-up token returns exact plaintext and no-store header
-	revRes, revHdr := callWith("POST", "keys/1/reveal", `{"reason":"test copy"}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken}, 200)
+	revRes, revHdr := callWith("POST", "keys/1/reveal", `{"reason":"test copy"}`, map[string]string{"X-LLM-Gateway-Step-Up-Token": stepToken, "X-CloseAI-Step-Up-Token": "invalid"}, 200)
 	if revRes["plaintextKey"] != plain || !strings.Contains(revHdr.Get("Cache-Control"), "no-store") {
 		t.Fatalf("unexpected reveal response: %#v hdr=%v", revRes, revHdr)
 	}
@@ -387,7 +416,7 @@ func exercise(t *testing.T, d *gorm.DB) {
 	}
 	// Revoking step-up session immediately invalidates token server-side
 	callWith("POST", "auth/step-up/revoke", `{}`, nil, 200)
-	callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken}, 403)
+	callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-LLM-Gateway-Step-Up-Token": stepToken}, 403)
 	// Re-verify, rotate key, verify reveal returns rotated key
 	stepRes2, _ := callWith("POST", "auth/step-up", fmt.Sprintf(`{"password":%q,"purpose":"key_reveal"}`, c.Password), nil, 200)
 	stepToken2 := stepRes2["stepUpToken"].(string)
@@ -396,7 +425,7 @@ func exercise(t *testing.T, d *gorm.DB) {
 	if rotated == plain || rotated == "" {
 		t.Fatal("rotate")
 	}
-	revRot, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken2}, 200)
+	revRot, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-LLM-Gateway-Step-Up-Token": stepToken2}, 200)
 	if revRot["plaintextKey"] != rotated {
 		t.Fatalf("expected rotated reveal %q, got %#v", rotated, revRot)
 	}
@@ -412,7 +441,7 @@ func exercise(t *testing.T, d *gorm.DB) {
 	if shredded != "" {
 		t.Fatal("expected key_enc wiped on revoke")
 	}
-	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken2}, 409); errObj["reason"] != "key.revoked" {
+	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-LLM-Gateway-Step-Up-Token": stepToken2}, 409); errObj["reason"] != "key.revoked" {
 		t.Fatalf("expected key.revoked 409, got %#v", errObj)
 	}
 	// Audit endpoint must list reveal/step-up records and NEVER leak plaintext secrets

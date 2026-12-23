@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/closeai/backend/internal/adapter"
-	"github.com/closeai/backend/internal/crypto"
-	. "github.com/closeai/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/adapter"
+	"github.com/llm-gateway/backend/internal/crypto"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"sort"
@@ -237,6 +237,16 @@ func (s *Service) Retry(ctx context.Context) (err error) {
 	}
 	return nil
 }
+func metadataID(meta M, primary, legacy string) string {
+	if v := meta[primary]; v != nil && v != "" {
+		return fmt.Sprint(v)
+	}
+	if v := meta[legacy]; v != nil {
+		return fmt.Sprint(v)
+	}
+	return ""
+}
+
 func (s *Service) Reconcile(ctx context.Context, node int64) (out M, err error) {
 	defer Guard(&err)
 	d := s.DB.WithContext(ctx)
@@ -254,7 +264,7 @@ func (s *Service) Reconcile(ctx context.Context, node int64) (out M, err error) 
 		if listErr == nil {
 			for _, v := range remote {
 				if v.ID != "" && v.Metadata != nil {
-					byKey[fmt.Sprint(v.Metadata["closeai_key_id"])] = v
+					byKey[metadataID(v.Metadata, "llm_gateway_key_id", "closeai_key_id")] = v
 				}
 			}
 		}
@@ -269,7 +279,7 @@ func (s *Service) Reconcile(ctx context.Context, node int64) (out M, err error) 
 						func() {
 							defer s.lock("keys", id)()
 							k := one[VirtualKey](d, id)
-							if v.Name == k.Alias && fmt.Sprint(v.Metadata["closeai_user_id"]) == fmt.Sprint(k.UserId) {
+							if v.Name == k.Alias && metadataID(v.Metadata, "llm_gateway_user_id", "closeai_user_id") == fmt.Sprint(k.UserId) {
 								check(d.Exec("INSERT INTO virtual_key_node_bindings(virtual_key_id,gateway_node_id,external_vk_id) VALUES (?,?,?) ON CONFLICT(virtual_key_id,gateway_node_id) DO UPDATE SET external_vk_id=excluded.external_vk_id WHERE virtual_key_node_bindings.external_vk_id=''", id, n.Id, v.ID).Error)
 							}
 						}()

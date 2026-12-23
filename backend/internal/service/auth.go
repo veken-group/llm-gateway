@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/closeai/backend/internal/config"
-	"github.com/closeai/backend/internal/crypto"
-	. "github.com/closeai/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/config"
+	"github.com/llm-gateway/backend/internal/crypto"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"github.com/ronannnn/infra/msg"
 	"github.com/ronannnn/infra/security/authn"
 	"github.com/ronannnn/infra/security/authn/jwt"
