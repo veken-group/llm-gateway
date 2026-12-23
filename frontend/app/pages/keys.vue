@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import * as z from 'zod'
 import { InfraError } from 'v-nuxt-ui/infra'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { ResourceCardView } from '#v/types'
-import type { DescriptionItem } from '#v/components/data/DescriptionList.vue'
 import type { ModelDTO, TeamDTO, UserDTO, VirtualKeyDTO } from '~/types/api'
 import { teamLeafName, teamParentPath } from '~/utils/teamTree'
 
@@ -56,11 +54,12 @@ const tableRef = useTemplateRef<{ refresh: (reload?: boolean) => Promise<void> }
 const expandedTabs = ref<Record<number, 'union' | 'nodes' | 'profile'>>({})
 const expandedKeySelection = ref<Record<number, number>>({})
 
-// Drawers & Modals
-const unionDrawerOpen = ref(false)
-const activeKey = ref<VirtualKeyDTO | null>(null)
-const detailOpen = ref(false)
-const detailRow = ref<UserKeyRow | null>(null)
+// Unified User + Virtual Key Sub-Form Slideover
+const editorOpen = ref(false)
+const editorMode = ref<'create' | 'edit'>('create')
+const editorUserId = ref<number | null>(null)
+const editorAutoIssueKey = ref(false)
+const editorInitialKeyId = ref<number | null>(null)
 
 // Step-Up Reveal Modal & Security Audit Drawer
 const revealModalOpen = ref(false)
@@ -75,7 +74,7 @@ const revealedSecret = ref('')
 const revealedAlias = ref('')
 const revealedReason = ref<'created' | 'rotated'>('created')
 
-// Confirm Rotate / Revoke Modal
+// Confirm Rotate / Revoke Key Modal
 const confirmModalOpen = ref(false)
 const confirmAction = ref<'rotate' | 'revoke'>('rotate')
 const confirmTarget = ref<VirtualKeyDTO | null>(null)
@@ -85,50 +84,6 @@ const confirmingAction = ref(false)
 const deleteUserModalOpen = ref(false)
 const deletingUserTarget = ref<UserKeyRow | null>(null)
 const deletingUser = ref(false)
-
-// Create / Edit User Slideover
-const userFormOpen = ref(false)
-const editingUser = ref<UserDTO | null>(null)
-const savingUser = ref(false)
-const userForm = reactive({
-  username: '',
-  displayName: '',
-  email: '',
-  teamId: null as number | null,
-  isActive: true
-})
-
-const userSchema = computed(() =>
-  z.object({
-    username: z.string().trim().min(1, text('请输入用户名', 'Username is required')),
-    displayName: z.string().trim().min(1, text('请输入姓名', 'Display name is required')),
-    email: z.string().trim().refine(v => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), text('请输入有效邮箱', 'Invalid email'))
-  })
-)
-
-// Create / Edit Key Slideover
-const keyFormOpen = ref(false)
-const editingKey = ref<VirtualKeyDTO | null>(null)
-const savingKey = ref(false)
-const keyForm = reactive({
-  userId: 0,
-  teamId: null as number | null,
-  alias: '',
-  description: '',
-  budgetUsd: '',
-  budgetResetDuration: '1M',
-  tpmLimit: '',
-  rpmLimit: '',
-  extraModelIds: [] as number[],
-  isActive: true
-})
-
-const keySchema = computed(() =>
-  z.object({
-    userId: z.number().min(1, text('请选择所属人员', 'Select owner user')),
-    alias: z.string().trim().min(1, text('请输入 Key 别名', 'Key alias is required'))
-  })
-)
 
 const avatarTones = [
   'bg-sky-500/[0.11] text-sky-700 dark:bg-sky-400/[0.14] dark:text-sky-300',
@@ -147,6 +102,13 @@ function userInitial(name: string): string {
   return (name || '?').trim().slice(0, 1).toUpperCase()
 }
 
+function syncBadgeColor(status: string): 'success' | 'warning' | 'error' | 'neutral' {
+  if (status === 'synced') return 'success'
+  if (status === 'pending' || status === 'partial_failed') return 'warning'
+  if (status === 'failed' || status === 'revoked') return 'error'
+  return 'neutral'
+}
+
 async function fetchAll() {
   const [kRes, uRes, tRes, mRes] = await Promise.all([
     api.listKeys(),
@@ -158,14 +120,6 @@ async function fetchAll() {
   users.value = uRes.items || []
   teams.value = tRes.items || []
   models.value = mRes.items || []
-  if (activeKey.value) {
-    const fresh = keys.value.find(k => k.id === activeKey.value?.id)
-    if (fresh) activeKey.value = fresh
-  }
-  if (detailRow.value) {
-    const freshRow = mergedRows.value.find(r => r.id === detailRow.value?.id)
-    if (freshRow) detailRow.value = freshRow
-  }
 }
 
 const teamMap = computed(() => {
@@ -245,6 +199,20 @@ const mergedRows = computed<UserKeyRow[]>(() => {
   return rows
 })
 
+const editorUser = computed<UserDTO | null>(() => {
+  if (editorMode.value !== 'edit' || editorUserId.value == null) return null
+  return users.value.find(u => u.id === editorUserId.value) ?? null
+})
+
+const editorUserKeys = computed<VirtualKeyDTO[]>(() => {
+  if (editorMode.value !== 'edit' || editorUserId.value == null) return []
+  return keys.value.filter(k => k.userId === editorUserId.value)
+})
+
+const defaultCreateTeamId = computed<number | null>(() =>
+  (quickFacets.value.teamId as number[] | undefined)?.[0] ?? null
+)
+
 const filteredRows = computed(() => {
   const q = quickSearch.value.trim().toLowerCase()
   const teamIds = quickFacets.value.teamId as number[] | undefined
@@ -298,7 +266,7 @@ const source = createCloseAiLocalSource<UserKeyRow>({
   rows: filteredRows,
   fields,
   onLoad: fetchAll,
-  actions: { create: true, edit: false, delete: false, export: true }
+  actions: { create: true, edit: true, delete: false, export: true }
 })
 
 async function reloadTable() {
@@ -324,23 +292,6 @@ const statusTabs = computed(() => [
     count: mergedRows.value.filter(r => !r.userActive || (r.revokedKeys.length > 0 && !r.hasActiveKey)).length
   }
 ])
-
-const teamSelectOptions = computed(() => [
-  { label: text('未绑定团队', 'No Team'), description: '', value: null as number | null },
-  ...teams.value.map(t => ({
-    label: teamLeafName(t.name),
-    description: teamParentPath(t.name) ? `${teamParentPath(t.name)} · ${t.code}` : t.code,
-    value: t.id
-  }))
-])
-
-const userSelectOptions = computed(() =>
-  users.value.map(u => ({
-    label: `${u.displayName} (@${u.username})`,
-    description: u.teamName ? teamLeafName(u.teamName) : text('未绑定团队', 'No team'),
-    value: u.id
-  }))
-)
 
 const quickFilterFacets = computed(() => [
   {
@@ -399,123 +350,31 @@ const cardView = computed<ResourceCardView>(() => ({
   fields: ['username', 'effectiveTeamLeaf', 'keyPrefix', 'budgetUsd']
 }))
 
-const detailItems = computed<DescriptionItem<UserKeyRow>[]>(() => [
-  { key: 'displayName', label: text('姓名', 'Display Name') },
-  { key: 'username', label: text('用户名', 'Username') },
-  { key: 'email', label: text('工作邮箱', 'Email'), format: v => String(v || '—') },
-  { key: 'effectiveTeamLeaf', label: text('所属团队', 'Team'), format: v => String(v || text('未绑定团队', 'No team')) },
-  { key: 'keyAlias', label: text('主 Key 别名', 'Primary Key Alias'), format: v => String(v || text('未签发', 'Not issued')) },
-  { key: 'keyPrefix', label: text('脱敏前缀', 'Masked Prefix'), format: v => String(v || '—') },
-  {
-    key: 'budgetUsd',
-    label: text('预算上限', 'Budget'),
-    format: (_v, r) => r.primaryKey?.budgetUsd != null
-      ? `¥${r.primaryKey.budgetUsd} / ${r.primaryKey.budgetResetDuration}`
-      : r.primaryKey ? text('不限', 'Unlimited') : '—'
-  },
-  {
-    key: 'syncStatus',
-    label: 'TPM / RPM',
-    format: (_v, r) => r.primaryKey
-      ? `${r.primaryKey.tpmLimit != null ? formatTokens(r.primaryKey.tpmLimit) : '∞'} / ${r.primaryKey.rpmLimit != null ? r.primaryKey.rpmLimit : '∞'}`
-      : '—'
-  },
-  { key: 'createdAt', label: text('人员创建时间', 'User Created'), format: v => formatTime(String(v || '')) }
-])
-
-const selectedCreateTeam = computed(() =>
-  teams.value.find(t => t.id === keyForm.teamId) || null
-)
-
-const lastAutoAlias = ref('')
-
-function defaultAliasForUser(user?: UserDTO | null): string {
-  if (!user) return ''
-  const raw = (user.displayName || user.username || '').trim()
-  return raw.replace(/\s*[（(][\s\S]*$/, '').trim() || raw
+// --- Unified Editor Launchers ---
+function openCreateUserWithKey() {
+  editorMode.value = 'create'
+  editorUserId.value = null
+  editorAutoIssueKey.value = true
+  editorInitialKeyId.value = null
+  editorOpen.value = true
 }
 
-watch(() => keyForm.userId, (uid) => {
-  if (editingKey.value) return
-  const u = users.value.find(x => x.id === uid)
-  if (!u) return
-  keyForm.teamId = u.teamId
-  const nextAlias = defaultAliasForUser(u)
-  if (!keyForm.alias.trim() || keyForm.alias === lastAutoAlias.value) {
-    keyForm.alias = nextAlias
-  }
-  lastAutoAlias.value = nextAlias
-})
-
-function syncBadgeColor(status: string): 'success' | 'warning' | 'error' | 'neutral' {
-  if (status === 'synced') return 'success'
-  if (status === 'pending' || status === 'partial_failed') return 'warning'
-  if (status === 'failed' || status === 'revoked') return 'error'
-  return 'neutral'
+function openEditUserWithKey(row: UserKeyRow, opts: { autoIssueKey?: boolean, keyId?: number | null } = {}) {
+  editorMode.value = 'edit'
+  editorUserId.value = row.id
+  editorAutoIssueKey.value = Boolean(opts.autoIssueKey)
+  editorInitialKeyId.value = opts.keyId ?? null
+  editorOpen.value = true
 }
 
-function parseOptionalNumber(val: string | number): number | null {
-  if (val === '' || val === null || val === undefined) return null
-  const num = Number(val)
-  return Number.isFinite(num) && num >= 0 ? num : null
+function handleKeyIssued(payload: { alias: string, plaintextKey: string, reason: 'created' | 'rotated' }) {
+  revealedAlias.value = payload.alias
+  revealedSecret.value = payload.plaintextKey
+  revealedReason.value = payload.reason
+  secretModalOpen.value = true
 }
 
-// --- User CRUD ---
-function openCreateUser() {
-  editingUser.value = null
-  const defaultTeam = (quickFacets.value.teamId as number[] | undefined)?.[0] ?? null
-  Object.assign(userForm, {
-    username: '',
-    displayName: '',
-    email: '',
-    teamId: defaultTeam,
-    isActive: true
-  })
-  userFormOpen.value = true
-}
-
-function openEditUser(u: UserDTO) {
-  editingUser.value = u
-  Object.assign(userForm, {
-    username: u.username,
-    displayName: u.displayName,
-    email: u.email,
-    teamId: u.teamId,
-    isActive: u.isActive
-  })
-  userFormOpen.value = true
-}
-
-async function saveUser() {
-  savingUser.value = true
-  try {
-    if (editingUser.value) {
-      await api.updateUser(editingUser.value.id, {
-        displayName: userForm.displayName.trim(),
-        email: userForm.email.trim(),
-        teamId: userForm.teamId,
-        isActive: userForm.isActive
-      })
-      toast.add({ title: text('人员信息已更新', 'User updated'), color: 'success' })
-    } else {
-      await api.createUser({
-        username: userForm.username.trim(),
-        displayName: userForm.displayName.trim(),
-        email: userForm.email.trim(),
-        teamId: userForm.teamId,
-        isActive: userForm.isActive
-      })
-      toast.add({ title: text('人员已创建，可直接为其签发 Key', 'User created'), color: 'success' })
-    }
-    userFormOpen.value = false
-    await reloadTable()
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    savingUser.value = false
-  }
-}
-
+// --- User Deletion ---
 function askDeleteUser(row: UserKeyRow) {
   deletingUserTarget.value = row
   deleteUserModalOpen.value = true
@@ -536,119 +395,7 @@ async function confirmDeleteUser() {
   }
 }
 
-// --- Virtual Key CRUD & Governance ---
-function openCreateKey(presetUser?: UserDTO | null) {
-  if (!users.value.length) {
-    toast.add({ title: text('请先新增一名人员后再签发 Key', 'Please add a user first'), color: 'warning' })
-    openCreateUser()
-    return
-  }
-  editingKey.value = null
-  const queryUserId = route.query.userId ? Number(route.query.userId) : 0
-  const targetUser = presetUser
-    || users.value.find(u => u.id === queryUserId)
-    || users.value[0]
-  const baseAlias = defaultAliasForUser(targetUser)
-  // If issuing a 2nd key for a user who already has one with that alias, append a numeric suffix
-  const existingAliases = new Set(keys.value.map(k => k.alias.toLowerCase()))
-  let initialAlias = baseAlias
-  if (initialAlias && existingAliases.has(initialAlias.toLowerCase())) {
-    let idx = 2
-    while (existingAliases.has(`${baseAlias}-${idx}`.toLowerCase())) idx++
-    initialAlias = `${baseAlias}-${idx}`
-  }
-  lastAutoAlias.value = initialAlias
-  Object.assign(keyForm, {
-    userId: targetUser?.id || 0,
-    teamId: targetUser?.teamId ?? null,
-    alias: initialAlias,
-    description: '',
-    budgetUsd: '',
-    budgetResetDuration: '1M',
-    tpmLimit: '',
-    rpmLimit: '',
-    extraModelIds: [],
-    isActive: true
-  })
-  keyFormOpen.value = true
-}
-
-function openEditKey(k: VirtualKeyDTO) {
-  editingKey.value = k
-  Object.assign(keyForm, {
-    userId: k.userId,
-    teamId: k.teamId,
-    alias: k.alias,
-    description: k.description,
-    budgetUsd: k.budgetUsd != null ? String(k.budgetUsd) : '',
-    budgetResetDuration: k.budgetResetDuration || '1M',
-    tpmLimit: k.tpmLimit != null ? String(k.tpmLimit) : '',
-    rpmLimit: k.rpmLimit != null ? String(k.rpmLimit) : '',
-    extraModelIds: k.extraModels.map(m => m.id),
-    isActive: k.isActive
-  })
-  keyFormOpen.value = true
-}
-
-function openUnionDrawer(k: VirtualKeyDTO) {
-  activeKey.value = k
-  unionDrawerOpen.value = true
-}
-
-function openDetail(row: UserKeyRow) {
-  detailRow.value = row
-  detailOpen.value = true
-}
-
-function toggleCreateExtra(modelId: number) {
-  keyForm.extraModelIds = keyForm.extraModelIds.includes(modelId)
-    ? keyForm.extraModelIds.filter(x => x !== modelId)
-    : [...keyForm.extraModelIds, modelId]
-}
-
-async function saveKey() {
-  savingKey.value = true
-  try {
-    const common = {
-      teamId: keyForm.teamId,
-      alias: keyForm.alias.trim(),
-      description: keyForm.description.trim(),
-      budgetUsd: parseOptionalNumber(keyForm.budgetUsd),
-      budgetResetDuration: keyForm.budgetResetDuration || '1M',
-      tpmLimit: parseOptionalNumber(keyForm.tpmLimit),
-      rpmLimit: parseOptionalNumber(keyForm.rpmLimit)
-    }
-    if (editingKey.value) {
-      const res = await api.updateKey(editingKey.value.id, {
-        ...common,
-        isActive: keyForm.isActive
-      })
-      toast.add({
-        title: text('Virtual Key 已更新并同步', 'Virtual Key updated & synced'),
-        description: `${res.syncSummary.succeeded}/${res.syncSummary.total} ${text('节点成功', 'nodes synced')}`,
-        color: res.syncSummary.failed > 0 ? 'warning' : 'success'
-      })
-      keyFormOpen.value = false
-    } else {
-      const res = await api.createKey({
-        userId: Number(keyForm.userId),
-        ...common,
-        extraModelIds: keyForm.extraModelIds
-      })
-      keyFormOpen.value = false
-      revealedSecret.value = res.plaintextKey
-      revealedAlias.value = res.key.alias
-      revealedReason.value = 'created'
-      secretModalOpen.value = true
-    }
-    await reloadTable()
-  } catch (err) {
-    toast.add({ title: extractErrorMessage(err), color: 'error' })
-  } finally {
-    savingKey.value = false
-  }
-}
-
+// --- Key Lifecycle & Step-Up Reveal ---
 async function handleSyncKey(k: VirtualKeyDTO) {
   try {
     const res = await api.syncKey(k.id)
@@ -676,10 +423,11 @@ async function executeLifecycleAction() {
     if (confirmAction.value === 'rotate') {
       const res = await api.rotateKey(confirmTarget.value.id)
       confirmModalOpen.value = false
-      revealedSecret.value = res.plaintextKey
-      revealedAlias.value = res.key.alias
-      revealedReason.value = 'rotated'
-      secretModalOpen.value = true
+      handleKeyIssued({
+        alias: res.key.alias,
+        plaintextKey: res.plaintextKey,
+        reason: 'rotated'
+      })
     } else {
       await api.revokeKey(confirmTarget.value.id)
       confirmModalOpen.value = false
@@ -750,19 +498,14 @@ function rowMenuItems(row: UserKeyRow): DropdownMenuItem[][] {
   if (pk && !pk.revokedAt) {
     groups.push([
       {
+        label: text('编辑人员与 Virtual Key', 'Edit User & Virtual Key'),
+        icon: 'i-lucide-pencil',
+        onSelect: () => openEditUserWithKey(row, { keyId: pk.id })
+      },
+      {
         label: text('鉴权并复制完整明文 Key', 'Verify & Copy Plaintext Key'),
         icon: 'i-lucide-shield-check',
         onSelect: () => { void handleCopyMaskedKey(pk) }
-      },
-      {
-        label: text('配置个人额外模型 & 并集', 'Configure Extra & Union'),
-        icon: 'i-lucide-layers',
-        onSelect: () => openUnionDrawer(pk)
-      },
-      {
-        label: text('编辑 Key 配额与绑定团队', 'Edit Key Quotas & Team'),
-        icon: 'i-lucide-sliders-horizontal',
-        onSelect: () => openEditKey(pk)
       },
       {
         label: text('立即重同步至 Bifrost', 'Re-sync to Bifrost'),
@@ -774,7 +517,7 @@ function rowMenuItems(row: UserKeyRow): DropdownMenuItem[][] {
       {
         label: text('为该人员再签发一个 Key', 'Issue Another Key'),
         icon: 'i-lucide-key-round',
-        onSelect: () => openCreateKey(row.user)
+        onSelect: () => openEditUserWithKey(row, { autoIssueKey: true })
       },
       {
         label: text('轮换密钥 (Rotate)', 'Rotate Secret'),
@@ -791,24 +534,19 @@ function rowMenuItems(row: UserKeyRow): DropdownMenuItem[][] {
   } else {
     groups.push([
       {
-        label: text('签发 Virtual Key', 'Issue Virtual Key'),
+        label: text('编辑人员 / 签发 Key', 'Edit User / Issue Key'),
+        icon: 'i-lucide-pencil',
+        onSelect: () => openEditUserWithKey(row)
+      },
+      {
+        label: text('立即签发 Virtual Key', 'Issue Virtual Key'),
         icon: 'i-lucide-key-round',
-        onSelect: () => openCreateKey(row.user)
+        onSelect: () => openEditUserWithKey(row, { autoIssueKey: true })
       }
     ])
   }
 
   groups.push([
-    {
-      label: text('编辑人员信息', 'Edit User Profile'),
-      icon: 'i-lucide-user-pen',
-      onSelect: () => openEditUser(row.user)
-    },
-    {
-      label: text('查看详情', 'View Details'),
-      icon: 'i-lucide-eye',
-      onSelect: () => openDetail(row)
-    },
     {
       label: text('删除人员', 'Delete User'),
       icon: 'i-lucide-trash-2',
@@ -870,9 +608,9 @@ function expansionNav(row: UserKeyRow) {
       :default-page-size="20"
       expandable
       fill
-      row-dblclick-action="detail"
-      @create="openCreateKey()"
-      @detail="openDetail"
+      row-dblclick-action="edit"
+      @create="openCreateUserWithKey"
+      @edit="openEditUserWithKey"
     >
       <template #quick-filters>
         <VQuickFilterBar
@@ -908,20 +646,12 @@ function expansionNav(row: UserKeyRow) {
                 :label="text('复制审计', 'Reveal Audit')"
                 @click="revealAuditOpen = true"
               />
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="outline"
-                icon="i-lucide-user-plus"
-                :label="text('新增人员', 'Add User')"
-                @click="openCreateUser"
-              />
             </div>
           </template>
         </VQuickFilterBar>
       </template>
 
-      <!-- Col 1: User & Leaf Team -->
+      <!-- Col 1: User (click name to open unified User + Virtual Key sub-form editor) -->
       <template #displayName-cell="{ row }">
         <div class="flex min-w-0 items-center gap-2.5" :class="!row.original.userActive && 'opacity-50'">
           <span
@@ -932,7 +662,13 @@ function expansionNav(row: UserKeyRow) {
           </span>
           <div class="min-w-0">
             <div class="flex items-center gap-1.5">
-              <span class="truncate font-medium text-highlighted">{{ row.original.displayName }}</span>
+              <button
+                type="button"
+                class="cursor-pointer truncate font-medium text-highlighted hover:text-primary hover:underline"
+                @click.stop="openEditUserWithKey(row.original)"
+              >
+                {{ row.original.displayName }}
+              </button>
               <span class="truncate font-mono text-[11px] text-muted">@{{ row.original.username }}</span>
             </div>
             <div class="mt-0.5 flex items-center gap-1.5">
@@ -958,7 +694,7 @@ function expansionNav(row: UserKeyRow) {
             <button
               type="button"
               class="max-w-full cursor-pointer truncate font-semibold text-highlighted hover:text-primary hover:underline"
-              @click.stop="openUnionDrawer(row.original.primaryKey)"
+              @click.stop="openEditUserWithKey(row.original, { keyId: row.original.primaryKey.id })"
             >
               {{ row.original.primaryKey.alias }}
             </button>
@@ -1007,7 +743,7 @@ function expansionNav(row: UserKeyRow) {
             variant="soft"
             icon="i-lucide-key-round"
             :label="text('重签', 'Re-issue')"
-            @click.stop="openCreateKey(row.original.user)"
+            @click.stop="openEditUserWithKey(row.original, { autoIssueKey: true })"
           />
         </div>
 
@@ -1018,7 +754,7 @@ function expansionNav(row: UserKeyRow) {
             variant="soft"
             icon="i-lucide-key-round"
             :label="text('签发 Key', 'Issue Key')"
-            @click.stop="openCreateKey(row.original.user)"
+            @click.stop="openEditUserWithKey(row.original, { autoIssueKey: true })"
           />
         </div>
       </template>
@@ -1029,7 +765,7 @@ function expansionNav(row: UserKeyRow) {
           v-if="row.original.primaryKey && !row.original.primaryKey.revokedAt"
           type="button"
           class="inline-flex cursor-pointer flex-wrap items-center gap-1 rounded-md py-0.5 text-left transition-colors hover:bg-muted/50"
-          @click.stop="openUnionDrawer(row.original.primaryKey)"
+          @click.stop="openEditUserWithKey(row.original, { keyId: row.original.primaryKey.id })"
         >
           <UBadge color="info" variant="subtle" size="xs" class="tabular-nums">
             {{ text('继承', 'Team') }} {{ row.original.primaryKey.inheritedModels.length }}
@@ -1154,9 +890,9 @@ function expansionNav(row: UserKeyRow) {
                   size="xs"
                   color="primary"
                   variant="soft"
-                  icon="i-lucide-layers"
-                  :label="text('调整个人额外模型', 'Edit Extra Models')"
-                  @click="openUnionDrawer(getSelectedExpandedKey(row.original)!)"
+                  icon="i-lucide-pencil"
+                  :label="text('编辑人员与 Key', 'Edit User & Key')"
+                  @click="openEditUserWithKey(row.original, { keyId: getSelectedExpandedKey(row.original)!.id })"
                 />
                 <UButton
                   size="xs"
@@ -1174,7 +910,7 @@ function expansionNav(row: UserKeyRow) {
                 variant="soft"
                 icon="i-lucide-key-round"
                 :label="text('签发 Virtual Key', 'Issue Virtual Key')"
-                @click="openCreateKey(row.original.user)"
+                @click="openEditUserWithKey(row.original, { autoIssueKey: true })"
               />
             </div>
           </div>
@@ -1265,14 +1001,14 @@ function expansionNav(row: UserKeyRow) {
             </div>
             <div v-else class="flex items-center justify-between rounded-(--ui-radius) border border-dashed border-default bg-default px-4 py-4 text-xs">
               <span class="text-muted">
-                {{ text('该人员尚未签发 Virtual Key；签发后将自动继承所属团队的模型包，并支持独立追加个人模型。', 'No Virtual Key issued yet; issuing one automatically inherits team packages.') }}
+                {{ text('该人员尚未签发 Virtual Key；点击右侧按钮即可在人员编辑抽屉中直接签发。', 'No Virtual Key issued yet; click to open the sub-form and issue one.') }}
               </span>
               <UButton
                 size="xs"
                 color="primary"
                 icon="i-lucide-key-round"
                 :label="text('立即签发 Key', 'Issue Key')"
-                @click="openCreateKey(row.original.user)"
+                @click="openEditUserWithKey(row.original, { autoIssueKey: true })"
               />
             </div>
           </template>
@@ -1316,9 +1052,9 @@ function expansionNav(row: UserKeyRow) {
               size="xs"
               color="neutral"
               variant="outline"
-              icon="i-lucide-user-pen"
-              :label="text('编辑人员', 'Edit User')"
-              @click="openEditUser(row.original.user)"
+              icon="i-lucide-pencil"
+              :label="text('编辑人员与 Key', 'Edit User & Key')"
+              @click="openEditUserWithKey(row.original)"
             />
           </div>
         </div>
@@ -1336,7 +1072,13 @@ function expansionNav(row: UserKeyRow) {
                 {{ userInitial(row.original.displayName) }}
               </span>
               <div class="min-w-0">
-                <p class="truncate text-sm font-semibold text-highlighted">{{ row.original.displayName }}</p>
+                <button
+                  type="button"
+                  class="cursor-pointer truncate text-sm font-semibold text-highlighted hover:text-primary"
+                  @click.stop="openEditUserWithKey(row.original)"
+                >
+                  {{ row.original.displayName }}
+                </button>
                 <p class="truncate text-xs text-muted" :title="row.original.effectiveTeamName">
                   @{{ row.original.username }} · {{ row.original.effectiveTeamLeaf || text('无团队', 'No team') }}
                 </p>
@@ -1376,7 +1118,7 @@ function expansionNav(row: UserKeyRow) {
                 variant="soft"
                 icon="i-lucide-key-round"
                 :label="text('签发 Key', 'Issue Key')"
-                @click.stop="openCreateKey(row.original.user)"
+                @click.stop="openEditUserWithKey(row.original, { autoIssueKey: true })"
               />
             </template>
           </div>
@@ -1384,13 +1126,24 @@ function expansionNav(row: UserKeyRow) {
       </template>
     </VResourceTable>
 
-    <!-- Key Union & Extra Models Slideover -->
-    <KeysKeyUnionDrawer
-      v-model:open="unionDrawerOpen"
-      :virtual-key="activeKey"
+    <!-- Unified Create / Edit User + Virtual Key Sub-Form Slideover -->
+    <KeysUserWithKeysSlideover
+      v-model:open="editorOpen"
+      :mode="editorMode"
+      :user="editorUser"
+      :user-keys="editorUserKeys"
+      :all-keys="keys"
+      :teams="teams"
       :models="models"
-      @updated="reloadTable"
-      @sync="handleSyncKey"
+      :default-team-id="defaultCreateTeamId"
+      :auto-issue-key="editorAutoIssueKey"
+      :initial-key-id="editorInitialKeyId"
+      @saved="reloadTable"
+      @issued="handleKeyIssued"
+      @reveal-key="handleCopyMaskedKey"
+      @sync-key="handleSyncKey"
+      @rotate-key="k => askKeyLifecycleAction(k, 'rotate')"
+      @revoke-key="k => askKeyLifecycleAction(k, 'revoke')"
     />
 
     <!-- One-Time Plaintext Secret Reveal Modal -->
@@ -1410,59 +1163,6 @@ function expansionNav(row: UserKeyRow) {
 
     <!-- Key Reveal Security Audit Slideover -->
     <KeysKeyRevealAuditDrawer v-model:open="revealAuditOpen" />
-
-    <!-- Unified Detail Drawer -->
-    <VDetailDrawer
-      v-model:open="detailOpen"
-      :title="detailRow ? `${detailRow.displayName} (@${detailRow.username})` : text('人员与 Key 详情', 'Details')"
-      :description="detailRow?.keyPrefix || detailRow?.effectiveTeamName"
-      :data="detailRow"
-      :items="detailItems"
-      :columns="2"
-    >
-      <template #footer>
-        <div class="flex w-full flex-wrap justify-end gap-2">
-          <UButton
-            v-if="detailRow"
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-user-pen"
-            :label="text('编辑人员', 'Edit User')"
-            @click="() => { detailOpen = false; openEditUser(detailRow!.user) }"
-          />
-          <template v-if="detailRow?.primaryKey && !detailRow.primaryKey.revokedAt">
-            <UButton
-              :color="stepUp.isUnlocked.value ? 'success' : 'neutral'"
-              variant="outline"
-              icon="i-lucide-shield-check"
-              :loading="revealingKeyId === detailRow.primaryKey.id"
-              :label="text('鉴权复制明文', 'Verify & Copy')"
-              @click="() => { if (detailRow?.primaryKey) void handleCopyMaskedKey(detailRow.primaryKey) }"
-            />
-            <UButton
-              color="neutral"
-              variant="outline"
-              icon="i-lucide-layers"
-              :label="text('并集与额外模型', 'Union & Extra')"
-              @click="() => { detailOpen = false; openUnionDrawer(detailRow!.primaryKey!) }"
-            />
-            <UButton
-              color="primary"
-              icon="i-lucide-pencil"
-              :label="text('编辑 Key', 'Edit Key')"
-              @click="() => { detailOpen = false; openEditKey(detailRow!.primaryKey!) }"
-            />
-          </template>
-          <UButton
-            v-else-if="detailRow"
-            color="primary"
-            icon="i-lucide-key-round"
-            :label="text('签发 Virtual Key', 'Issue Key')"
-            @click="() => { detailOpen = false; openCreateKey(detailRow!.user) }"
-          />
-        </div>
-      </template>
-    </VDetailDrawer>
 
     <!-- Confirm Rotate / Revoke Key Modal -->
     <UModal
@@ -1520,178 +1220,5 @@ function expansionNav(row: UserKeyRow) {
         </div>
       </template>
     </UModal>
-
-    <!-- Create / Edit User Slideover -->
-    <USlideover
-      v-model:open="userFormOpen"
-      :title="editingUser ? text('编辑人员信息', 'Edit User') : text('新增人员', 'Add User')"
-      :ui="{ content: 'w-full max-w-md' }"
-    >
-      <template #body>
-        <UForm
-          id="user-form"
-          :schema="userSchema"
-          :state="userForm"
-          class="space-y-4"
-          @submit="saveUser"
-        >
-          <UFormField name="username" :label="text('用户名 (username)', 'Username')" required>
-            <UInput v-model="userForm.username" :disabled="!!editingUser" placeholder="e.g. zhangsan" class="w-full font-mono" />
-          </UFormField>
-          <UFormField name="displayName" :label="text('姓名 / 昵称', 'Display Name')" required>
-            <UInput v-model="userForm.displayName" placeholder="e.g. 张三" class="w-full" />
-          </UFormField>
-          <UFormField name="email" :label="text('工作邮箱', 'Email')">
-            <UInput v-model="userForm.email" type="email" placeholder="zhangsan@company.com" class="w-full" />
-          </UFormField>
-          <UFormField name="teamId" :label="text('默认所属团队', 'Default Team')">
-            <USelectMenu
-              v-model="userForm.teamId"
-              value-key="value"
-              virtualize
-              :items="teamSelectOptions"
-              :placeholder="text('搜索并选择团队...', 'Search & select team...')"
-              class="w-full"
-            />
-          </UFormField>
-          <div class="rounded-lg border border-default bg-muted/20 p-3.5">
-            <USwitch v-model="userForm.isActive" :label="text('启用账号', 'Active')" />
-          </div>
-        </UForm>
-      </template>
-      <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton color="neutral" variant="outline" :label="text('取消', 'Cancel')" @click="userFormOpen = false" />
-          <UButton type="submit" form="user-form" color="primary" :loading="savingUser" :label="text('保存', 'Save')" />
-        </div>
-      </template>
-    </USlideover>
-
-    <!-- Create / Edit Key Slideover -->
-    <USlideover
-      v-model:open="keyFormOpen"
-      :title="editingKey ? text('编辑 Virtual Key', 'Edit Virtual Key') : text('签发新 Virtual Key', 'Issue Virtual Key')"
-      :description="editingKey
-        ? text('切换所属团队仅更新团队继承部分，绝不清空已配置的个人额外模型。', 'Changing teams updates inherited models only; extra_models are preserved.')
-        : text('明文密钥仅在签发完成时展示一次，请即时妥善保存。', 'The plaintext key is shown once upon issuance.')"
-      :ui="{ content: 'w-full max-w-lg' }"
-    >
-      <template #body>
-        <UForm
-          id="key-form"
-          :schema="keySchema"
-          :state="keyForm"
-          class="space-y-4"
-          @submit="saveKey"
-        >
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <UFormField name="userId" :label="text('所属人员', 'Owner User')" required>
-              <USelectMenu
-                v-model="keyForm.userId"
-                value-key="value"
-                virtualize
-                :disabled="!!editingKey"
-                :items="userSelectOptions"
-                :placeholder="text('搜索并选择人员...', 'Search & select user...')"
-                class="w-full"
-              />
-            </UFormField>
-            <UFormField name="teamId" :label="text('绑定团队（自动继承模型包）', 'Bind Team')">
-              <USelectMenu
-                v-model="keyForm.teamId"
-                value-key="value"
-                virtualize
-                :items="teamSelectOptions"
-                :placeholder="text('搜索并选择团队...', 'Search & select team...')"
-                class="w-full"
-              />
-            </UFormField>
-          </div>
-
-          <div v-if="selectedCreateTeam" class="rounded-lg border border-default bg-muted/25 p-3 text-xs">
-            <div class="text-muted">
-              {{ text('将从团队自动继承以下模型：', 'Models automatically inherited from team:') }}
-              <span class="font-medium text-highlighted">{{ teamLeafName(selectedCreateTeam.name) }}</span>
-            </div>
-            <div v-if="selectedCreateTeam.inheritedModels.length" class="mt-1.5 flex flex-wrap gap-1">
-              <UBadge
-                v-for="m in selectedCreateTeam.inheritedModels"
-                :key="m.id"
-                color="info"
-                variant="subtle"
-                size="xs"
-                class="font-mono"
-              >
-                {{ m.fullModelName }}
-              </UBadge>
-            </div>
-            <span v-else class="mt-1 inline-block text-dimmed">{{ text('该团队暂未分配模型包', 'Team has no packages yet') }}</span>
-          </div>
-
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <UFormField name="alias" :label="text('Key 别名', 'Key Alias')" required>
-              <UInput v-model="keyForm.alias" placeholder="e.g. 张三" class="w-full font-mono" />
-            </UFormField>
-            <UFormField name="budgetResetDuration" :label="text('预算重置周期', 'Budget Reset')">
-              <USelect
-                v-model="keyForm.budgetResetDuration"
-                :items="[
-                  { label: text('每月 (1M)', 'Monthly (1M)'), value: '1M' },
-                  { label: text('每周 (1w)', 'Weekly (1w)'), value: '1w' },
-                  { label: text('每天 (1d)', 'Daily (1d)'), value: '1d' },
-                  { label: text('每小时 (1h)', 'Hourly (1h)'), value: '1h' }
-                ]"
-                class="w-full"
-              />
-            </UFormField>
-          </div>
-
-          <UFormField name="description" :label="text('用途备注', 'Description')">
-            <UInput v-model="keyForm.description" :placeholder="text('如 Claude Code / 本地 IDE 专用', 'e.g. Claude Code / IDE')" class="w-full" />
-          </UFormField>
-
-          <div class="grid grid-cols-3 gap-3">
-            <UFormField name="budgetUsd" :label="text('预算 (¥)', 'Budget (¥)')">
-              <UInput v-model="keyForm.budgetUsd" type="number" step="1" placeholder="Optional" class="w-full tabular-nums" />
-            </UFormField>
-            <UFormField name="tpmLimit" :label="text('TPM 限流', 'TPM Limit')">
-              <UInput v-model="keyForm.tpmLimit" type="number" placeholder="Optional" class="w-full tabular-nums" />
-            </UFormField>
-            <UFormField name="rpmLimit" :label="text('RPM 限流', 'RPM Limit')">
-              <UInput v-model="keyForm.rpmLimit" type="number" placeholder="Optional" class="w-full tabular-nums" />
-            </UFormField>
-          </div>
-
-          <div v-if="!editingKey && models.length" class="space-y-2">
-            <div class="flex items-center justify-between text-xs font-medium text-highlighted">
-              <span>{{ text('可选：初始个人额外追加模型 (extra_models)', 'Optional: Initial Extra Models') }}</span>
-              <span class="text-muted tabular-nums">{{ keyForm.extraModelIds.length }}</span>
-            </div>
-            <div class="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-default p-2">
-              <label v-for="m in models" :key="m.id" class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-muted/50">
-                <UCheckbox :model-value="keyForm.extraModelIds.includes(m.id)" @update:model-value="toggleCreateExtra(m.id)" />
-                <span class="font-mono text-highlighted">{{ m.fullModelName }}</span>
-              </label>
-            </div>
-          </div>
-
-          <div v-if="editingKey" class="rounded-lg border border-default bg-muted/20 p-3.5">
-            <USwitch v-model="keyForm.isActive" :label="text('启用该 Key（关闭后 Bifrost 立即拒绝推理）', 'Active (disabling immediately blocks inference)')" />
-          </div>
-        </UForm>
-      </template>
-      <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton color="neutral" variant="outline" :label="text('取消', 'Cancel')" @click="keyFormOpen = false" />
-          <UButton
-            type="submit"
-            form="key-form"
-            color="primary"
-            :loading="savingKey"
-            :label="editingKey ? text('保存并同步', 'Save & Sync') : text('签发并同步', 'Issue & Sync')"
-          />
-        </div>
-      </template>
-    </USlideover>
   </div>
 </template>
