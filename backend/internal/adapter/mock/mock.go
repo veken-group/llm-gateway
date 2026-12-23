@@ -17,7 +17,8 @@ type Gateway struct {
 	Err      error
 }
 
-func (g *Gateway) HealthCheck(context.Context) (string, error) { return "mock", g.Err }
+func (g *Gateway) HealthCheck(context.Context) (string, error)                  { return "mock", g.Err }
+func (g *Gateway) SyncProviderPricing(context.Context, Provider, []Model) error { return g.Err }
 func (g *Gateway) SyncProvider(_ context.Context, p Provider, _ string, aliases map[string]string) error {
 	g.Lock()
 	defer g.Unlock()

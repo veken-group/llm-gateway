@@ -73,12 +73,16 @@ func (s *Service) push(d *gorm.DB, n GatewayNode, r string, id int64, rotate boo
 		secret, e := s.Box.Decrypt(p.ApiKeyEnc)
 		check(e)
 		aliases := map[string]string{}
-		for _, m := range all[Model](d.Where("provider_id=? AND is_active", id).Order("id")) {
+		activeModels := all[Model](d.Where("provider_id=? AND is_active", id).Order("id"))
+		for _, m := range activeModels {
 			if u := strings.TrimSpace(m.UpstreamModel); u != "" && u != m.ModelKey {
 				aliases[m.ModelKey] = u
 			}
 		}
-		return "", a.SyncProvider(ctx, p, secret, aliases)
+		if err := a.SyncProvider(ctx, p, secret, aliases); err != nil {
+			return "", err
+		}
+		return "", a.SyncProviderPricing(ctx, p, activeModels)
 	case "teams":
 		_, e := s.team(d, n, a, id, true)
 		return "", e

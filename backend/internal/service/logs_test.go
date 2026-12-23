@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	. "github.com/closeai/backend/internal/domain"
@@ -8,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,68 @@ func TestLogs(t *testing.T) {
 		_, e := logs.Read(t.Context(), "export", q, w)
 		if e != nil || !strings.Contains(w.Body.String(), v["messageFingerprint"].(string)) || !strings.Contains(w.Body.String(), "alias") || format == "ndjson" && !json.Valid(w.Body.Bytes()) {
 			t.Fatal(w.Body.String(), e)
+		}
+	}
+
+	exec("CREATE TABLE providers(id integer,name text); INSERT INTO providers VALUES(1,'other'),(2,'UP')")
+	exec(`CREATE TABLE models(id integer,provider_id integer,model_key text,upstream_model text,input_price_per_1m real,cached_price_per_1m real,output_price_per_1m real,is_active boolean);
+ INSERT INTO models VALUES (1,1,'m','outside',10,0,0,true),(2,2,'alias','m',5,0,0,true),(3,2,'M','Real',2,0.04,8,true),(4,1,'real','unused',30,0,0,false)`)
+	for _, tc := range []struct {
+		provider, model string
+		want            float64
+	}{
+		{"up", "m", 2}, {"Up", "REAL", 2}, {"other", "UP/m", 2}, {"", "up/REAL", 2}, {"unknown", "m", 10}, {"unknown", "outside", 10}, {"unknown", "missing", 0},
+	} {
+		x := record{Provider: tc.provider, Model: tc.model, PromptTokens: 1_000_000}
+		if got := resolveCost(x, loadPrices(db)); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		stored any
+		want   float64
+	}{
+		{"explicit", 1.5, 1.5}, {"zero", 0, 0.0003616}, {"null", nil, 0.0003616},
+	} {
+		exec("UPDATE logs SET cost=?", tc.stored)
+		assertCost := func(path string, got any) {
+			if got != tc.want {
+				t.Errorf("%s %s: got %v, want %v", tc.name, path, got, tc.want)
+			}
+		}
+		assertCost("logs", read("logs")["items"].([]M)[0]["costUsd"])
+		assertCost("detail", read("detail/x")["costUsd"])
+		overview := read("overview")
+		assertCost("summary", overview["summary"].(M)["totalCostUsd"])
+		for _, group := range []string{"topKeys", "modelDistribution", "teamDistribution"} {
+			assertCost(group, overview[group].([]M)[0]["costUsd"])
+		}
+		assertCost("timeseries", read("timeseries")["points"].([]M)[0]["costUsd"])
+		assertCost("breakdown", read("breakdown")["items"].([]M)[0]["costUsd"])
+		for _, format := range []string{"ndjson", "csv"} {
+			w := httptest.NewRecorder()
+			q.Set("format", format)
+			if _, err := logs.Read(t.Context(), "export", q, w); err != nil {
+				t.Fatal(err)
+			}
+			if format == "csv" {
+				rows, err := csv.NewReader(w.Body).ReadAll()
+				if err != nil || len(rows) != 2 || rows[0][14] != "cost_usd" {
+					t.Fatal(rows, err)
+				}
+				cost, err := strconv.ParseFloat(rows[1][14], 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertCost(format, cost)
+			} else {
+				var item M
+				if err := json.Unmarshal(w.Body.Bytes(), &item); err != nil {
+					t.Fatal(err)
+				}
+				assertCost(format, item["cost_usd"])
+			}
 		}
 	}
 }

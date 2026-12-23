@@ -44,7 +44,7 @@ type record struct {
 	Limited                                                                                                                      bool
 }
 
-const light = "id,timestamp,provider,model,status,virtual_key_id,virtual_key_name,team_name,stream,latency,cost,prompt_tokens,cached_read_tokens,completion_tokens,total_tokens"
+const light = "id,timestamp,provider,model,status,virtual_key_id,virtual_key_name,team_name,stream,latency,COALESCE(cost,0) AS cost,prompt_tokens,cached_read_tokens,completion_tokens,total_tokens"
 const summaryCols = light + ",content_summary,tool_call_names"
 const detailCols = summaryCols + ",input_history,responses_input_history,output_message,responses_output,tools,tool_calls,error_details,raw_request,raw_response"
 
@@ -59,6 +59,77 @@ func (x record) tokens() (int64, int64, int64, int64, float64) {
 	}
 	return max(x.PromptTokens-x.CachedReadTokens, 0), x.CachedReadTokens, x.CompletionTokens, total, rate
 }
+
+type priceKey struct {
+	provider, model string
+	upstream        bool
+}
+type rates struct{ Input, Cached, Output float64 }
+type priceCatalog map[priceKey]rates
+
+func loadPrices(d *gorm.DB) priceCatalog {
+	var rows []struct {
+		Provider, ModelKey, UpstreamModel string
+		Input, Cached, Output             float64
+	}
+	err := d.Table("models m").Joins("JOIN providers p ON p.id=m.provider_id").
+		Select("p.name AS provider, m.model_key, m.upstream_model, m.input_price_per_1m AS input, m.cached_price_per_1m AS cached, m.output_price_per_1m AS output").
+		Order("m.is_active DESC, m.id ASC").Scan(&rows).Error
+	if err != nil {
+		if missing(err) || strings.Contains(err.Error(), "no such table: models") || strings.Contains(err.Error(), "no such table: providers") {
+			return nil
+		}
+		check(err)
+	}
+	prices := priceCatalog{}
+	for _, r := range rows {
+		// Keep the first match in active-first order for each lookup tier.
+		for _, provider := range []string{strings.ToLower(r.Provider), ""} {
+			for i, name := range []string{r.ModelKey, r.UpstreamModel} {
+				k := priceKey{provider, strings.ToLower(name), i == 1}
+				if _, ok := prices[k]; !ok && name != "" {
+					prices[k] = rates{r.Input, r.Cached, r.Output}
+				}
+			}
+		}
+	}
+	return prices
+}
+
+func resolveCost(x record, prices priceCatalog) float64 {
+	if x.Cost > 0 || len(prices) == 0 {
+		return x.Cost
+	}
+	lookup := func(provider, model string) (rates, bool) {
+		p, ok := prices[priceKey{provider, model, false}]
+		if !ok {
+			p, ok = prices[priceKey{provider, model, true}]
+		}
+		return p, ok
+	}
+	model := strings.ToLower(x.Model)
+	var p rates
+	var ok bool
+	if x.Provider != "" {
+		p, ok = lookup(strings.ToLower(x.Provider), model)
+	}
+	prefix, rest, split := strings.Cut(model, "/")
+	if !ok && split && prefix != "" {
+		p, ok = lookup(prefix, rest)
+	}
+	if !ok {
+		p, ok = lookup("", model)
+	}
+	if !ok && split {
+		p, ok = lookup("", rest)
+	}
+	if !ok || (p.Input <= 0 && p.Cached <= 0 && p.Output <= 0) {
+		return x.Cost
+	}
+	input, cached, output, _, _ := x.tokens()
+	return (float64(input)*p.Input + float64(cached)*p.Cached + float64(output)*p.Output) / 1_000_000
+}
+
 func (x record) summary(o owner) M {
 	i, c, r, t, h := x.tokens()
 	names := []string{}
@@ -244,6 +315,7 @@ func missing(e error) bool {
 func (l Logs) Read(ctx context.Context, op string, q url.Values, w http.ResponseWriter) (out any, err error) {
 	defer Guard(&err)
 	d := l.Control.WithContext(ctx)
+	prices := loadPrices(d)
 	owners := map[string]owner{}
 	filter := []string{}
 	for _, o := range all[owner](d.Table("virtual_key_node_bindings b").Select("b.external_vk_id,k.id key_id,k.alias,k.team_id,k.user_id,u.username,t.name team_name").Joins("JOIN virtual_keys k ON k.id=b.virtual_key_id JOIN users u ON u.id=k.user_id LEFT JOIN teams t ON t.id=k.team_id").Where("b.external_vk_id<>''")) {
@@ -284,6 +356,7 @@ func (l Logs) Read(ctx context.Context, op string, q url.Values, w http.Response
 			if !missing(e) {
 				check(e)
 				for _, x := range all[record](db.Select(summaryCols).Order("timestamp desc,id").Offset((p - 1) * n).Limit(n)) {
+					x.Cost = resolveCost(x, prices)
 					items = append(items, x.summary(owners[x.VirtualKeyId]))
 				}
 			}
@@ -300,13 +373,14 @@ func (l Logs) Read(ctx context.Context, op string, q url.Values, w http.Response
 			return nil, gorm.ErrRecordNotFound
 		}
 		check(e)
+		x.Cost = resolveCost(x, prices)
 		x.Limited = limited(x)
 		return x.detail(owners[x.VirtualKeyId], q.Get("redact") != "false"), nil
 	}
 	if op == "export" {
-		return nil, export(db, owners, q, w)
+		return nil, export(db, owners, prices, q, w)
 	}
-	return usage(d, db, owners, op, q, end.Sub(start).Minutes()), nil
+	return usage(d, db, owners, prices, op, q, end.Sub(start).Minutes()), nil
 }
 func limited(x record) bool {
 	s := strings.ToLower(x.ErrorDetails)
@@ -335,7 +409,7 @@ func each(db *gorm.DB, cols string, fn func(record) error) error {
 	}
 	return rows.Err()
 }
-func export(db *gorm.DB, owners map[string]owner, q url.Values, w http.ResponseWriter) error {
+func export(db *gorm.DB, owners map[string]owner, prices priceCatalog, q url.Values, w http.ResponseWriter) error {
 	format := q.Get("format")
 	require(format == "" || format == "csv" || format == "ndjson")
 	header := strings.Fields("log_id timestamp key_id key_alias user_id team_id team_name provider model status input_tokens cached_tokens output_tokens total_tokens cost_usd latency_ms message_fingerprint")
@@ -361,7 +435,7 @@ func export(db *gorm.DB, owners map[string]owner, q url.Values, w http.ResponseW
 			o.Alias = x.VirtualKeyName
 			o.TeamName = x.TeamName
 		}
-		values := []any{x.ID, x.Timestamp.Format(time.RFC3339Nano), key, crypto.Redact(o.Alias), user, team, o.TeamName, x.Provider, x.Model, x.Status, i, c, r, t, x.Cost, x.Latency, fp}
+		values := []any{x.ID, x.Timestamp.Format(time.RFC3339Nano), key, crypto.Redact(o.Alias), user, team, o.TeamName, x.Provider, x.Model, x.Status, i, c, r, t, resolveCost(x, prices), x.Latency, fp}
 		if format == "csv" {
 			a := make([]string, len(header))
 			for i, v := range values {

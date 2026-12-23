@@ -44,7 +44,7 @@ func (m metrics) row() M {
 	}
 	return M{"requests": m.requests, "successRequests": m.success, "errorRequests": m.fail, "rateLimited429": m.limited, "inputTokens": m.input, "cachedTokens": m.cached, "outputTokens": m.output, "totalTokens": m.total, "cacheHitRate": rate, "costUsd": m.cost, "avgLatencyMs": m.latency / float64(max(1, m.requests))}
 }
-func usage(d, db *gorm.DB, owners map[string]owner, op string, q url.Values, minutes float64) M {
+func usage(d, db *gorm.DB, owners map[string]owner, prices priceCatalog, op string, q url.Values, minutes float64) M {
 	interval := q.Get("interval")
 	if interval == "" {
 		interval = "5m"
@@ -56,6 +56,7 @@ func usage(d, db *gorm.DB, owners map[string]owner, op string, q url.Values, min
 	var sum metrics
 	latencies := []float64{}
 	check(each(db, light+",(status='error' AND (lower(coalesce(error_details,'')) LIKE '%rate!_limit%' ESCAPE '!' OR coalesce(error_details,'') LIKE '%429%')) AS limited", func(x record) error {
+		x.Cost = resolveCost(x, prices)
 		if op == "timeseries" {
 			stamp := x.Timestamp.UTC().Truncate(step)
 			if series[stamp] == nil {

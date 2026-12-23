@@ -9,6 +9,7 @@ import (
 	. "github.com/closeai/backend/internal/domain"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -107,6 +108,83 @@ func TestContract(t *testing.T) {
 	for _, r := range []string{"PUT /api/providers/up", "PUT /api/providers/up/keys/k", "POST /api/providers/rr/keys", "PUT " + teams + "/t"} {
 		if _, ok := seen.Load(r); !ok {
 			t.Fatal(r)
+		}
+	}
+}
+
+func TestSyncProviderPricing(t *testing.T) {
+	const path = "/api/governance/pricing-overrides"
+	var calls sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Method + " " + r.URL.Path
+		if _, dup := calls.LoadOrStore(key, true); dup {
+			t.Errorf("duplicate %s", key)
+		}
+		switch key {
+		case "GET " + path:
+			fmt.Fprint(w, `{"pricing_overrides":[
+ {"id":"1","name":"closeai:up:m"},
+ {"id":"2","name":"closeai:up:off"},
+ {"id":"3","name":"closeai:up:free"},
+ {"id":"4","name":"closeai:up:gone"},
+ {"id":"5","name":"manual"},
+ {"id":"6","name":"closeai:up2:m"}]}`)
+		case "DELETE " + path + "/2", "DELETE " + path + "/3":
+		case "DELETE " + path + "/4":
+			w.WriteHeader(404)
+		case "POST " + path, "PUT " + path + "/1":
+			model := "m"
+			if r.Method == "POST" {
+				model = "new"
+			}
+			var got M
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Error(err)
+			}
+			want := M{"name": "closeai:up:" + model, "scope_kind": "provider", "provider_id": "up", "match_type": "exact", "pattern": model,
+				"request_types": []any{"chat_completion", "responses", "embedding", "rerank"},
+				"patch":         M{"input_cost_per_token": 2e-6, "cache_read_input_token_cost": 4e-8, "output_cost_per_token": 8e-6}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: got %#v", key, got)
+			}
+			if r.Method == "POST" {
+				w.WriteHeader(201)
+			}
+		default:
+			t.Errorf("unexpected %s", key)
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+	a := New(GatewayNode{BaseUrl: srv.URL}, "")
+	models := []Model{
+		{ModelKey: "m", IsActive: true, InputPricePer1m: 2, CachedPricePer1m: 0.04, OutputPricePer1m: 8},
+		{ModelKey: "new", IsActive: true, InputPricePer1m: 2, CachedPricePer1m: 0.04, OutputPricePer1m: 8},
+		{ModelKey: "free", IsActive: true}, {ModelKey: "off", InputPricePer1m: 2},
+	}
+	if err := a.SyncProviderPricing(t.Context(), Provider{Name: "up"}, models); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"GET " + path, "POST " + path, "PUT " + path + "/1", "DELETE " + path + "/2", "DELETE " + path + "/3", "DELETE " + path + "/4"} {
+		if _, ok := calls.Load(key); !ok {
+			t.Errorf("missing %s", key)
+		}
+	}
+}
+
+func TestPricingEndpointErrors(t *testing.T) {
+	for _, status := range []int{404, 500} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" {
+				t.Errorf("unexpected %s", r.Method)
+			}
+			w.WriteHeader(status)
+		}))
+		a := New(GatewayNode{BaseUrl: srv.URL}, "")
+		err := a.SyncProviderPricing(t.Context(), Provider{Name: "up"}, []Model{{ModelKey: "m", IsActive: true, OutputPricePer1m: 1}})
+		srv.Close()
+		if (err == nil) != (status == 404) {
+			t.Errorf("status %d: %v", status, err)
 		}
 	}
 }

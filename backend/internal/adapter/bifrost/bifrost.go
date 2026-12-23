@@ -88,6 +88,56 @@ func (a *BifrostAdapter) HealthCheck(c context.Context) (string, error) {
 	}
 	return v.Version, nil
 }
+func (a *BifrostAdapter) SyncProviderPricing(ctx context.Context, p Provider, models []Model) error {
+	const path = "/api/governance/pricing-overrides"
+	var list struct {
+		Overrides []struct{ ID, Name string } `json:"pricing_overrides"`
+	}
+	if err := a.call(ctx, "GET", path, nil, &list); err != nil {
+		if isStatus(err, http.StatusNotFound) {
+			return nil
+		}
+		return err
+	}
+	prefix := "closeai:" + p.Name + ":"
+	existing := map[string]string{}
+	for _, o := range list.Overrides {
+		if strings.HasPrefix(o.Name, prefix) {
+			existing[o.Name] = path + "/" + url.PathEscape(o.ID)
+		}
+	}
+	for _, m := range models {
+		if !m.IsActive || (m.InputPricePer1m <= 0 && m.CachedPricePer1m <= 0 && m.OutputPricePer1m <= 0) {
+			continue
+		}
+		name := prefix + m.ModelKey
+		body := M{
+			"name": name, "scope_kind": "provider", "provider_id": p.Name,
+			"match_type": "exact", "pattern": m.ModelKey,
+			"request_types": []string{"chat_completion", "responses", "embedding", "rerank"},
+			"patch": M{
+				"input_cost_per_token":        m.InputPricePer1m / 1_000_000,
+				"cache_read_input_token_cost": m.CachedPricePer1m / 1_000_000,
+				"output_cost_per_token":       m.OutputPricePer1m / 1_000_000,
+			},
+		}
+		method, target := "POST", path
+		if endpoint, ok := existing[name]; ok {
+			method, target = "PUT", endpoint
+			delete(existing, name)
+		}
+		if err := a.call(ctx, method, target, body, nil); err != nil {
+			return err
+		}
+	}
+	for _, endpoint := range existing {
+		if err := a.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !isStatus(err, http.StatusNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *BifrostAdapter) SyncProvider(c context.Context, p Provider, secret string, aliases map[string]string) error {
 	path := "/api/providers/" + url.PathEscape(p.Name)
 	network := M{"default_request_timeout_in_seconds": 60, "max_retries": 1, "allow_private_network": p.AllowPrivateNetwork}
