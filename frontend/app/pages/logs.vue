@@ -114,7 +114,7 @@ const quickFilterFacets = computed(() => [
     key: 'teamId',
     label: text('团队', 'Team'),
     icon: 'i-lucide-users',
-    options: teams.value.map(t => ({ label: `${t.name} (${t.code})`, value: t.id }))
+    options: teams.value.map(t => ({ label: `${teamLeafName(t.name)} (${t.code})`, value: t.id }))
   },
   {
     key: 'keyId',
@@ -290,7 +290,7 @@ onMounted(async () => {
       <template #keyAlias-cell="{ row }">
         <div class="min-w-0 text-xs">
           <div class="truncate font-medium text-highlighted">{{ row.original.keyAlias || row.original.externalVkId || '—' }}</div>
-          <div class="truncate text-[11px] text-muted">{{ row.original.teamName || '—' }}</div>
+          <div class="truncate text-[11px] text-muted" :title="row.original.teamName || undefined">{{ row.original.teamName ? teamLeafName(row.original.teamName) : '—' }}</div>
         </div>
       </template>
 

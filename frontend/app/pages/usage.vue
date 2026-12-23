@@ -56,7 +56,7 @@ const viewNavItems = computed<NavigationMenuItem[]>(() => [
 
 const teamOptions = computed(() => [
   { label: text('全部团队', 'All Teams'), value: undefined },
-  ...teams.value.map(t => ({ label: `${t.name} (${t.code})`, value: t.id }))
+  ...teams.value.map(t => ({ label: `${teamLeafName(t.name)} (${t.code})`, value: t.id }))
 ])
 
 const keyOptions = computed(() => [
@@ -179,7 +179,7 @@ const modelBreakdown = computed(() =>
 )
 
 const teamBreakdown = computed(() =>
-  (overview.value?.teamDistribution || []).slice(0, 6).map(r => ({ label: r.label, value: r.totalTokens, color: 'var(--ui-success)' }))
+  (overview.value?.teamDistribution || []).slice(0, 6).map(r => ({ label: teamLeafName(r.label) || r.label, value: r.totalTokens, color: 'var(--ui-success)' }))
 )
 
 // VResourceTable for Breakdown Table View
@@ -535,8 +535,10 @@ onMounted(async () => {
         </template>
 
         <template #label-cell="{ row }">
-          <div class="min-w-0">
-            <div class="truncate font-medium text-highlighted">{{ row.original.label }}</div>
+          <div class="min-w-0" :title="groupBy === 'team' ? row.original.label : undefined">
+            <div class="truncate font-medium text-highlighted">
+              {{ groupBy === 'team' ? (teamLeafName(row.original.label) || row.original.label) : row.original.label }}
+            </div>
             <div v-if="row.original.subLabel" class="truncate text-xs text-muted">{{ row.original.subLabel }}</div>
           </div>
         </template>

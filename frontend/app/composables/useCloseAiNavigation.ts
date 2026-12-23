@@ -49,12 +49,7 @@ export function useCloseAiNavigation() {
           to: '/teams'
         },
         {
-          label: text('人员台账', 'Users'),
-          icon: 'i-lucide-user-round',
-          to: '/users'
-        },
-        {
-          label: text('Virtual Key', 'Virtual Keys'),
+          label: text('人员与 Key', 'Users & Keys'),
           icon: 'i-lucide-key-round',
           to: '/keys'
         }
@@ -133,21 +128,14 @@ export function useCloseAiNavigation() {
     },
     {
       label: text('团队管理', 'Teams & Quotas'),
-      desc: text('分配模型包、预算周期与 TPM/RPM 限流', 'Assign packages, budgets & TPM/RPM limits'),
+      desc: text('按组织树分配模型包、预算周期与 TPM/RPM 限流', 'Tree-based team packages, budgets & TPM/RPM limits'),
       icon: 'i-lucide-users',
       to: '/teams',
       group: text('组织与授权', 'Governance')
     },
     {
-      label: text('人员台账', 'Users Directory'),
-      desc: text('研发人员与默认团队归属管理', 'Manage members & default team assignments'),
-      icon: 'i-lucide-user-round',
-      to: '/users',
-      group: text('组织与授权', 'Governance')
-    },
-    {
-      label: text('Virtual Key', 'Virtual Keys'),
-      desc: text('团队继承 ∪ 个人额外模型并集与密钥轮换', 'Inherited ∪ extra union governance & key rotation'),
+      label: text('人员与 Key', 'Users & Virtual Keys'),
+      desc: text('人员台账与 Virtual Key 一体化治理、并集权限与二次鉴权复制', 'Unified users & virtual keys, union governance & step-up copy'),
       icon: 'i-lucide-key-round',
       to: '/keys',
       group: text('组织与授权', 'Governance')

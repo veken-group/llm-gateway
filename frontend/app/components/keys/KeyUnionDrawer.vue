@@ -139,7 +139,7 @@ async function saveExtraModels() {
               <UIcon name="i-lucide-lock" class="size-3.5 text-info" />
               <span>{{ text('1. 团队默认继承模型', '1. Team Inherited Models') }}</span>
             </div>
-            <span class="text-[11px] text-muted">{{ virtualKey.teamName || text('未绑定团队', 'No team') }}</span>
+            <span class="text-[11px] text-muted" :title="virtualKey.teamName || undefined">{{ virtualKey.teamName ? teamLeafName(virtualKey.teamName) : text('未绑定团队', 'No team') }}</span>
           </header>
           <div class="p-3.5">
             <div v-if="virtualKey.inheritedModels.length" class="flex flex-wrap gap-1.5">

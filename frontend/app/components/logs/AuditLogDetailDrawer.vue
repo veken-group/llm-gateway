@@ -100,7 +100,7 @@ watch(redactSecrets, () => {
 
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-default px-3.5 py-2">
             <div class="flex flex-wrap items-center gap-3 text-[11px] text-muted">
-              <span>{{ text('团队', 'Team') }}: <strong class="text-highlighted">{{ detail.teamName || '—' }}</strong></span>
+              <span :title="detail.teamName || undefined">{{ text('团队', 'Team') }}: <strong class="text-highlighted">{{ detail.teamName ? teamLeafName(detail.teamName) : '—' }}</strong></span>
               <span v-if="detail.messageFingerprint" class="inline-flex items-center gap-1">
                 <span>{{ text('消息指纹', 'Fingerprint') }}:</span>
                 <VCopyableText :value="detail.messageFingerprint" mono always-show-icon />

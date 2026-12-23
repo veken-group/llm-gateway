@@ -657,9 +657,9 @@ async function refreshAll() {
                     :to="`/teams?teamId=${t.id}`"
                     class="flex items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-muted/40"
                   >
-                    <div class="flex min-w-0 items-center gap-2">
-                      <span class="font-medium text-highlighted">{{ t.name }}</span>
-                      <span class="font-mono text-muted">{{ t.code }}</span>
+                    <div class="flex min-w-0 items-center gap-2" :title="t.name">
+                      <span class="truncate font-medium text-highlighted">{{ teamLeafName(t.name) }}</span>
+                      <span class="shrink-0 font-mono text-muted">{{ t.code }}</span>
                     </div>
                     <div class="flex shrink-0 items-center gap-2 text-muted tabular-nums">
                       <span>{{ t.keyCount }} Keys</span>
