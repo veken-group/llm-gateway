@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import * as z from 'zod'
+import { InfraError } from 'v-nuxt-ui/infra'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { ResourceCardView } from '#v/types'
 import type { DescriptionItem } from '#v/components/data/DescriptionList.vue'
@@ -10,6 +11,7 @@ defineOptions({ name: 'CloseAiKeysPage' })
 const { text } = useLibraryLocale()
 const route = useRoute()
 const api = useCloseAiApi()
+const stepUp = useStepUpAuth()
 const toast = useToast()
 
 const keys = ref<VirtualKeyDTO[]>([])
@@ -31,6 +33,13 @@ const unionDrawerOpen = ref(false)
 const activeKey = ref<VirtualKeyDTO | null>(null)
 const detailOpen = ref(false)
 const detailRow = ref<VirtualKeyDTO | null>(null)
+
+// Step-Up Reveal Modal & Security Audit Drawer
+const revealModalOpen = ref(false)
+const revealTarget = ref<VirtualKeyDTO | null>(null)
+const revealInitialPlaintext = ref('')
+const revealingKeyId = ref<number | null>(null)
+const revealAuditOpen = ref(false)
 
 // One-time secret reveal modal
 const secretModalOpen = ref(false)
@@ -422,9 +431,67 @@ async function executeLifecycleAction() {
   }
 }
 
+async function handleCopyMaskedKey(row: VirtualKeyDTO) {
+  if (row.revokedAt) {
+    toast.add({ title: text('已吊销的 Key 无法查看或复制明文', 'Revoked keys cannot be revealed'), color: 'warning' })
+    return
+  }
+  if (!stepUp.isUnlocked.value) {
+    revealTarget.value = row
+    revealInitialPlaintext.value = ''
+    revealModalOpen.value = true
+    return
+  }
+  revealingKeyId.value = row.id
+  try {
+    const res = await api.revealKey(row.id, stepUp.token.value)
+    const ok = await writeClipboardText(res.plaintextKey)
+    if (ok) {
+      toast.add({
+        title: text(`已复制「${row.alias}」完整明文 Key`, `Copied plaintext key "${row.alias}"`),
+        description: text('本次复制已记入安全审计日志。', 'Recorded in security audit log.'),
+        color: 'success',
+        icon: 'i-lucide-shield-check'
+      })
+    } else {
+      revealTarget.value = row
+      revealInitialPlaintext.value = res.plaintextKey
+      revealModalOpen.value = true
+    }
+  } catch (err) {
+    if (err instanceof InfraError && err.reason === 'auth.step_up_required') {
+      stepUp.clearLocal()
+      revealTarget.value = row
+      revealInitialPlaintext.value = ''
+      revealModalOpen.value = true
+      return
+    }
+    toast.add({ title: extractErrorMessage(err), color: 'error' })
+  } finally {
+    revealingKeyId.value = null
+  }
+}
+
+async function handleLockStepUp() {
+  await stepUp.lock()
+  toast.add({
+    title: text('已立即锁定明文密钥查看权限', 'Key reveal access locked'),
+    color: 'neutral',
+    icon: 'i-lucide-lock'
+  })
+}
+
 function rowMenuItems(row: VirtualKeyDTO): DropdownMenuItem[][] {
   return [
     [
+      {
+        label: text('鉴权并复制完整明文 Key', 'Verify & Copy Plaintext Key'),
+        icon: 'i-lucide-shield-check',
+        disabled: Boolean(row.revokedAt),
+        onSelect: () => {
+          void handleCopyMaskedKey(row)
+        }
+      },
       {
         label: text('配置个人额外模型 & 并集', 'Configure Extra & Union'),
         icon: 'i-lucide-layers',
@@ -514,14 +581,38 @@ function expansionNav(id: number) {
           :search-placeholder="text('检索别名 / 人员 / 团队 / 前缀...', 'Search alias / user / team / prefix...')"
         >
           <template #right>
-            <UButton
-              to="/users"
-              size="xs"
-              color="neutral"
-              variant="outline"
-              icon="i-lucide-user-round"
-              :label="text('人员台账', 'Users')"
-            />
+            <div class="flex items-center gap-1.5">
+              <div
+                v-if="stepUp.isUnlocked.value"
+                class="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-2 py-1 text-[11px] font-medium text-success"
+              >
+                <UIcon name="i-lucide-shield-check" class="size-3.5 shrink-0" />
+                <span class="tabular-nums">{{ text('二次鉴权已解锁', 'Unlocked') }} {{ stepUp.formattedRemaining.value }}</span>
+                <button
+                  type="button"
+                  class="ms-0.5 cursor-pointer rounded px-1 text-[11px] underline hover:bg-success/15"
+                  @click="handleLockStepUp"
+                >
+                  {{ text('立即锁定', 'Lock') }}
+                </button>
+              </div>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-shield-alert"
+                :label="text('复制审计', 'Reveal Audit')"
+                @click="revealAuditOpen = true"
+              />
+              <UButton
+                to="/users"
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-user-round"
+                :label="text('人员台账', 'Users')"
+              />
+            </div>
           </template>
         </VQuickFilterBar>
       </template>
@@ -535,12 +626,28 @@ function expansionNav(id: number) {
           >
             {{ row.original.alias }}
           </button>
-          <span
-            class="block truncate font-mono text-[11px] text-muted"
-            :title="text('脱敏前缀（不可用于 API 鉴权；如需获取新明文请点击右侧轮换）', 'Masked prefix only (not usable for auth; rotate key to issue a new secret)')"
-          >
-            {{ row.original.keyPrefix || '—' }}
-          </span>
+          <div class="mt-0.5 flex items-center gap-1">
+            <span
+              class="truncate font-mono text-[11px] text-muted"
+              :title="text('脱敏前缀（点击右侧鉴权按钮复制完整明文 Key）', 'Masked prefix (click verify button to copy plaintext key)')"
+            >
+              {{ row.original.keyPrefix || '—' }}
+            </span>
+            <UButton
+              v-if="!row.original.revokedAt && row.original.keyPrefix"
+              size="xs"
+              :color="stepUp.isUnlocked.value ? 'success' : 'neutral'"
+              variant="ghost"
+              square
+              :loading="revealingKeyId === row.original.id"
+              :icon="stepUp.isUnlocked.value ? 'i-lucide-copy' : 'i-lucide-key-round'"
+              :title="stepUp.isUnlocked.value
+                ? text('已通过二次鉴权，点击直接复制完整明文 Key', 'Unlocked — click to copy plaintext key')
+                : text('需二次鉴权后复制完整明文 Key', 'Step-up auth required to copy plaintext key')"
+              class="size-5 shrink-0"
+              @click.stop="handleCopyMaskedKey(row.original)"
+            />
+          </div>
         </div>
       </template>
 
@@ -759,7 +866,21 @@ function expansionNav(id: number) {
               >
                 {{ row.original.alias }}
               </button>
-              <p class="truncate font-mono text-xs text-muted">{{ row.original.keyPrefix || '—' }}</p>
+              <div class="mt-0.5 flex items-center gap-1">
+                <p class="truncate font-mono text-xs text-muted">{{ row.original.keyPrefix || '—' }}</p>
+                <UButton
+                  v-if="!row.original.revokedAt && row.original.keyPrefix"
+                  size="xs"
+                  :color="stepUp.isUnlocked.value ? 'success' : 'neutral'"
+                  variant="ghost"
+                  square
+                  :loading="revealingKeyId === row.original.id"
+                  :icon="stepUp.isUnlocked.value ? 'i-lucide-copy' : 'i-lucide-key-round'"
+                  :title="text('鉴权并复制完整明文 Key', 'Verify & copy plaintext key')"
+                  class="size-5 shrink-0"
+                  @click.stop="handleCopyMaskedKey(row.original)"
+                />
+              </div>
             </div>
             <VTableCellBadge :color="syncBadgeColor(row.original.syncStatus)" variant="soft" :label="row.original.syncStatus" />
           </div>
@@ -790,6 +911,16 @@ function expansionNav(id: number) {
       :reason="revealedReason"
     />
 
+    <!-- Step-Up Re-Auth & Plaintext Reveal Modal -->
+    <KeysKeyRevealAuthModal
+      v-model:open="revealModalOpen"
+      :target-key="revealTarget"
+      :initial-plaintext="revealInitialPlaintext"
+    />
+
+    <!-- Key Reveal Security Audit Slideover -->
+    <KeysKeyRevealAuditDrawer v-model:open="revealAuditOpen" />
+
     <!-- Detail Drawer -->
     <VDetailDrawer
       v-model:open="detailOpen"
@@ -801,6 +932,15 @@ function expansionNav(id: number) {
     >
       <template #footer>
         <div class="flex w-full justify-end gap-2">
+          <UButton
+            v-if="detailRow && !detailRow.revokedAt"
+            :color="stepUp.isUnlocked.value ? 'success' : 'neutral'"
+            variant="outline"
+            icon="i-lucide-shield-check"
+            :loading="revealingKeyId === detailRow.id"
+            :label="text('鉴权复制明文', 'Verify & Copy')"
+            @click="() => { if (detailRow) void handleCopyMaskedKey(detailRow) }"
+          />
           <UButton
             v-if="detailRow"
             color="neutral"

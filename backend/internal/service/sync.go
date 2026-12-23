@@ -190,7 +190,7 @@ func (s *Service) sync(d *gorm.DB, r string, id, node int64, action string) (Sum
 			sum.Succeeded++
 			if value != "" && plain == "" && (n.IsPrimary || count(d.Table("gateway_nodes").Where("is_primary AND is_active")) == 0) {
 				plain = value
-				check(d.Table("virtual_keys").Where("id=?", id).Updates(M{"key_prefix": crypto.Mask(value), "key_hash": crypto.Hash(value)}).Error)
+				check(d.Table("virtual_keys").Where("id=?", id).Updates(M{"key_prefix": crypto.Mask(value), "key_hash": crypto.Hash(value), "key_enc": s.Box.Encrypt(value)}).Error)
 			}
 		}
 		check(d.Save(&task).Error)

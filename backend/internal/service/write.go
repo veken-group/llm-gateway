@@ -240,7 +240,7 @@ func (s *Service) Do(ctx context.Context, r, method string, id int64, action str
 		case "keys":
 			switch {
 			case action == "revoke":
-				check(tx.Table(table).Where("id=?", id).Updates(M{"is_active": false, "revoked_at": time.Now()}).Error)
+				check(tx.Table(table).Where("id=?", id).Updates(M{"is_active": false, "revoked_at": time.Now(), "key_enc": ""}).Error)
 			case create && in["extraModelIds"] != nil:
 				replace(tx, "key_extra_models", "virtual_key_id", "model_id", id, array(in["extraModelIds"]))
 			case action == "extra-models" && model == 0:

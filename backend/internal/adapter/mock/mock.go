@@ -12,6 +12,7 @@ import (
 type Gateway struct {
 	sync.Mutex
 	Policies map[string]Policy
+	Values   map[string]string
 	Aliases  map[string]map[string]string
 	Err      error
 }
@@ -38,7 +39,17 @@ func (g *Gateway) SyncTeam(_ context.Context, t Team, _ string) (string, error) 
 }
 func (g *Gateway) CreateVirtualKey(ctx context.Context, p Policy) (Remote, error) {
 	id := fmt.Sprint(p.Key.Id)
-	return Remote{ID: id, Value: "sk-bf-" + rand.Text()}, g.UpdateVirtualKey(ctx, id, p)
+	val := "sk-bf-" + rand.Text()
+	if err := g.UpdateVirtualKey(ctx, id, p); err != nil {
+		return Remote{}, err
+	}
+	g.Lock()
+	if g.Values == nil {
+		g.Values = map[string]string{}
+	}
+	g.Values[id] = val
+	g.Unlock()
+	return Remote{ID: id, Value: val}, nil
 }
 func (g *Gateway) UpdateVirtualKey(_ context.Context, id string, p Policy) error {
 	g.Lock()
@@ -53,7 +64,17 @@ func (g *Gateway) UpdateVirtualKey(_ context.Context, id string, p Policy) error
 	return nil
 }
 func (g *Gateway) RotateVirtualKey(_ context.Context, id string) (Remote, error) {
-	return Remote{ID: id, Value: "sk-bf-" + rand.Text()}, g.Err
+	if g.Err != nil {
+		return Remote{}, g.Err
+	}
+	val := "sk-bf-" + rand.Text()
+	g.Lock()
+	if g.Values == nil {
+		g.Values = map[string]string{}
+	}
+	g.Values[id] = val
+	g.Unlock()
+	return Remote{ID: id, Value: val}, nil
 }
 func (g *Gateway) DeleteVirtualKey(_ context.Context, id string) error {
 	g.Lock()
@@ -69,7 +90,7 @@ func (g *Gateway) ListVirtualKeys(context.Context) ([]Remote, error) {
 	defer g.Unlock()
 	v := []Remote{}
 	for id, p := range g.Policies {
-		v = append(v, Remote{ID: id, Name: p.Key.Alias})
+		v = append(v, Remote{ID: id, Name: p.Key.Alias, Value: g.Values[id]})
 	}
 	return v, g.Err
 }

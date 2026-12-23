@@ -34,6 +34,7 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 	if e != nil {
 		return nil, e
 	}
+	stepUp := service.NewStepUp(s.DB, c.Access.AccessTokenSecret)
 	tr, e := i18n.New(&i18n.Cfg{BundleDir: "."})
 	if e != nil {
 		return nil, e
@@ -265,7 +266,43 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 			var err error
 			switch kind {
 			case "auth":
+				if op == "logout" {
+					stepUp.Revoke(int64(authn.UserID(ctx)))
+				}
 				data, err = auth.Handle(ctx, op, in)
+			case "stepup":
+				clientIP := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0])
+				if clientIP == "" {
+					clientIP = strings.TrimSpace(r.Header.Get("X-Real-IP"))
+				}
+				if clientIP == "" {
+					clientIP = r.RemoteAddr
+				}
+				uid := int64(authn.UserID(ctx))
+				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
+				w.Header().Set("Pragma", "no-cache")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				switch op {
+				case "verify":
+					pw, _ := in["password"].(string)
+					purpose, _ := in["purpose"].(string)
+					data, err = stepUp.VerifyAndIssue(ctx, uid, pw, purpose, clientIP, r.UserAgent())
+				case "revoke":
+					stepUp.Revoke(uid)
+					data = M{"revoked": true}
+				case "reveal":
+					rawID := chi.URLParam(r, "id")
+					keyID, convErr := strconv.ParseInt(rawID, 10, 64)
+					if convErr != nil || keyID <= 0 {
+						h.Fail(w, r, msg.NewError(msg.RequestFormatError), nil)
+						return
+					}
+					reason, _ := in["reason"].(string)
+					stepToken := r.Header.Get("X-CloseAI-Step-Up-Token")
+					data, err = stepUp.RevealVirtualKey(ctx, s, uid, keyID, stepToken, reason, clientIP, r.UserAgent())
+				case "audits":
+					data, err = stepUp.ListRevealAudits(ctx, r.URL.Query())
+				}
 			case "audit":
 				action := op
 				if op == "detail" {
@@ -335,6 +372,10 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 			})
 			p.Post("/auth/logout", endpoint("auth", "logout"))
 			p.Get("/auth/me", endpoint("auth", "me"))
+			p.Post("/auth/step-up", endpoint("stepup", "verify"))
+			p.Post("/auth/step-up/revoke", endpoint("stepup", "revoke"))
+			p.Post("/keys/{id}/reveal", endpoint("stepup", "reveal"))
+			p.Get("/audit/key-reveals", endpoint("stepup", "audits"))
 			for k := range service.Tables {
 				path := "/" + k
 				f := endpoint(k, "")

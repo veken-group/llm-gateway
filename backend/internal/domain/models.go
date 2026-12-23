@@ -156,6 +156,7 @@ type VirtualKey struct {
 	Description         string     `gorm:"column:description" json:"description"`
 	KeyPrefix           string     `gorm:"column:key_prefix" json:"keyPrefix"`
 	KeyHash             string     `gorm:"column:key_hash" json:"-"`
+	KeyEnc              string     `gorm:"column:key_enc" json:"-"`
 	BudgetUsd           *float64   `gorm:"column:budget_usd" json:"budgetUsd"`
 	BudgetResetDuration string     `gorm:"column:budget_reset_duration" json:"budgetResetDuration"`
 	TpmLimit            *int64     `gorm:"column:tpm_limit" json:"tpmLimit"`
@@ -209,3 +210,19 @@ type SyncTask struct {
 }
 
 func (SyncTask) TableName() string { return "sync_tasks" }
+
+type KeyRevealAudit struct {
+	Id              int64     `gorm:"column:id" json:"id"`
+	AdminUserId     int64     `gorm:"column:admin_user_id" json:"adminUserId"`
+	AdminUsername   string    `gorm:"column:admin_username" json:"adminUsername"`
+	VirtualKeyId    *int64    `gorm:"column:virtual_key_id" json:"virtualKeyId"`
+	VirtualKeyAlias string    `gorm:"column:virtual_key_alias" json:"virtualKeyAlias"`
+	Action          string    `gorm:"column:action" json:"action"`
+	Outcome         string    `gorm:"column:outcome" json:"outcome"`
+	ClientIp        string    `gorm:"column:client_ip" json:"clientIp"`
+	UserAgent       string    `gorm:"column:user_agent" json:"userAgent"`
+	Reason          string    `gorm:"column:reason" json:"reason"`
+	CreatedAt       time.Time `gorm:"column:created_at" json:"createdAt"`
+}
+
+func (KeyRevealAudit) TableName() string { return "key_reveal_audits" }

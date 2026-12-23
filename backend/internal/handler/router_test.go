@@ -40,10 +40,16 @@ func TestSQLite(t *testing.T) {
 	pool, _ := d.DB()
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
-	b, _ := migrations.Files.ReadFile("000001_init.sql")
-	sql := strings.NewReplacer("BIGSERIAL", "INTEGER", "TIMESTAMPTZ", "DATETIME", "NOW()", "CURRENT_TIMESTAMP").Replace(string(b))
-	if e = d.Exec("PRAGMA foreign_keys=ON;" + sql).Error; e != nil {
+	files, _ := migrations.Files.ReadDir(".")
+	replacer := strings.NewReplacer("BIGSERIAL", "INTEGER", "TIMESTAMPTZ", "DATETIME", "NOW()", "CURRENT_TIMESTAMP", "ADD COLUMN IF NOT EXISTS", "ADD COLUMN")
+	if e = d.Exec("PRAGMA foreign_keys=ON;").Error; e != nil {
 		t.Fatal(e)
+	}
+	for _, f := range files {
+		b, _ := migrations.Files.ReadFile(f.Name())
+		if e = d.Exec(replacer.Replace(string(b))).Error; e != nil {
+			t.Fatal(f.Name(), e)
+		}
 	}
 	exercise(t, d)
 }
@@ -287,13 +293,100 @@ func exercise(t *testing.T, d *gorm.DB) {
 		t.Fatalf("unexpected /anthropic/v1/models response: %#v", anth)
 	}
 
+	callWith := func(method, path, body string, extra map[string]string, status int) (M, http.Header) {
+		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		for k, v := range extra {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var v M
+		if json.Unmarshal(rec.Body.Bytes(), &v) != nil || rec.Code != status {
+			t.Fatalf("%s %s: expected %d got %d (%s)", method, path, status, rec.Code, rec.Body.String())
+		}
+		if status != 200 {
+			return v["error"].(M), rec.Header()
+		}
+		data, _ := v["data"].(M)
+		return data, rec.Header()
+	}
+	// Step-up reveal must reject missing token and reject normal access JWT replay (403, never 401!)
+	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, nil, 403); errObj["reason"] != "auth.step_up_required" {
+		t.Fatalf("expected step_up_required, got %#v", errObj)
+	}
+	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": token}, 403); errObj["reason"] != "auth.step_up_required" {
+		t.Fatalf("expected access JWT rejected as step-up token, got %#v", errObj)
+	}
+	// Wrong password returns 403 (not 401) so console session isn't logged out
+	if errObj, _ := callWith("POST", "auth/step-up", `{"password":"wrong-password","purpose":"key_reveal"}`, nil, 403); errObj["reason"] != "auth.step_up_invalid_password" {
+		t.Fatalf("expected invalid password, got %#v", errObj)
+	}
+	// Valid password issues short-lived step-up token
+	stepRes, stepHdr := callWith("POST", "auth/step-up", fmt.Sprintf(`{"password":%q,"purpose":"key_reveal"}`, c.Password), nil, 200)
+	stepToken := stepRes["stepUpToken"].(string)
+	if stepToken == "" || !strings.Contains(stepHdr.Get("Cache-Control"), "no-store") {
+		t.Fatalf("unexpected step-up response: %#v hdr=%v", stepRes, stepHdr)
+	}
+	// Reveal key with valid step-up token returns exact plaintext and no-store header
+	revRes, revHdr := callWith("POST", "keys/1/reveal", `{"reason":"test copy"}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken}, 200)
+	if revRes["plaintextKey"] != plain || !strings.Contains(revHdr.Get("Cache-Control"), "no-store") {
+		t.Fatalf("unexpected reveal response: %#v hdr=%v", revRes, revHdr)
+	}
+	// Simulate legacy key with empty key_enc: must recover from Bifrost, verify hash, and backfill key_enc
+	d.Exec("UPDATE virtual_keys SET key_enc='' WHERE id=1")
+	revLegacy, _ := callWith("POST", "keys/1/reveal", `{"reason":"legacy backfill"}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken}, 200)
+	if revLegacy["plaintextKey"] != plain {
+		t.Fatalf("expected legacy recovery %q, got %#v", plain, revLegacy)
+	}
+	var backfilled string
+	d.Table("virtual_keys").Where("id=1").Pluck("key_enc", &backfilled)
+	if backfilled == "" {
+		t.Fatal("expected key_enc to be backfilled after legacy recovery")
+	}
+	// Revoking step-up session immediately invalidates token server-side
+	callWith("POST", "auth/step-up/revoke", `{}`, nil, 200)
+	callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken}, 403)
+	// Re-verify, rotate key, verify reveal returns rotated key
+	stepRes2, _ := callWith("POST", "auth/step-up", fmt.Sprintf(`{"password":%q,"purpose":"key_reveal"}`, c.Password), nil, 200)
+	stepToken2 := stepRes2["stepUpToken"].(string)
+
 	rotated := post("keys/1/rotate", "")["plaintextKey"].(string)
 	if rotated == plain || rotated == "" {
 		t.Fatal("rotate")
 	}
+	revRot, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken2}, 200)
+	if revRot["plaintextKey"] != rotated {
+		t.Fatalf("expected rotated reveal %q, got %#v", rotated, revRot)
+	}
 	probe("/v1/models", map[string]string{"Authorization": "Bearer " + plain}, 401)
 	probe("/v1/models", map[string]string{"Authorization": "Bearer " + rotated}, 200)
 	post("keys/1/revoke", "")
+	// Revoking key must cryptographically shred key_enc and reject reveal with 409
+	var shredded string
+	d.Table("virtual_keys").Where("id=1").Pluck("key_enc", &shredded)
+	if shredded != "" {
+		t.Fatal("expected key_enc wiped on revoke")
+	}
+	if errObj, _ := callWith("POST", "keys/1/reveal", `{}`, map[string]string{"X-CloseAI-Step-Up-Token": stepToken2}, 409); errObj["reason"] != "key.revoked" {
+		t.Fatalf("expected key.revoked 409, got %#v", errObj)
+	}
+	// Audit endpoint must list reveal/step-up records and NEVER leak plaintext secrets
+	audits, _ := callWith("GET", "audit/key-reveals?page=1&pageSize=50", "", nil, 200)
+	if audits["total"].(float64) < 5 || strings.Contains(fmt.Sprint(audits), plain) || strings.Contains(fmt.Sprint(audits), rotated) {
+		t.Fatalf("unexpected audits: %#v", audits)
+	}
+	// Brute-force protection: 5 wrong step-up attempts lock out admin with 429
+	for i := range 4 {
+		callWith("POST", "auth/step-up", `{"password":"bad","purpose":"key_reveal"}`, nil, 403)
+		_ = i
+	}
+	if errObj, _ := callWith("POST", "auth/step-up", `{"password":"bad","purpose":"key_reveal"}`, nil, 429); errObj["reason"] != "auth.step_up_rate_limited" {
+		t.Fatalf("expected 429 on 5th failure, got %#v", errObj)
+	}
+	// Even correct password is blocked while locked out
+	callWith("POST", "auth/step-up", fmt.Sprintf(`{"password":%q,"purpose":"key_reveal"}`, c.Password), nil, 429)
+
 	probe("/v1/models", map[string]string{"Authorization": "Bearer " + rotated}, 401)
 	if _, ok := g.Policies["1"]; ok {
 		t.Fatal("revoke")

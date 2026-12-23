@@ -206,6 +206,34 @@ export interface KeyMutationResponseDTO {
   syncSummary: SyncSummaryDTO
 }
 
+export interface StepUpResponseDTO {
+  stepUpToken: string
+  purpose: string
+  expiresAt: string
+  ttlSeconds: number
+}
+
+export interface KeyRevealResponseDTO {
+  keyId: number
+  alias: string
+  keyPrefix: string
+  plaintextKey: string
+}
+
+export interface KeyRevealAuditDTO {
+  id: number
+  adminUserId: number
+  adminUsername: string
+  virtualKeyId: number | null
+  virtualKeyAlias: string
+  action: 'step_up_auth' | 'reveal_copy' | string
+  outcome: 'succeeded' | 'denied_password' | 'denied_step_up' | 'denied_rate_limit' | 'denied_revoked' | 'denied_unavailable' | string
+  clientIp: string
+  userAgent: string
+  reason: string
+  createdAt: string
+}
+
 export interface SyncTaskDTO {
   id: number
   taskType: string

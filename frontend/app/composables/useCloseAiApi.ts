@@ -4,6 +4,8 @@ import type {
   AuditLogSummaryDTO,
   GatewayNodeDTO,
   KeyMutationResponseDTO,
+  KeyRevealAuditDTO,
+  KeyRevealResponseDTO,
   KeySecretResponseDTO,
   ListEnvelope,
   ModelDTO,
@@ -11,6 +13,7 @@ import type {
   PackageImpactPreviewDTO,
   ProviderDTO,
   ReconcileResultDTO,
+  StepUpResponseDTO,
   SyncSummaryDTO,
   SyncTaskDTO,
   TeamDTO,
@@ -250,6 +253,43 @@ export function useCloseAiApi() {
     rotateKey: (id: number) => req<KeySecretResponseDTO>(`/keys/${id}/rotate`, 'POST'),
     revokeKey: (id: number) => req<KeyMutationResponseDTO>(`/keys/${id}/revoke`, 'POST'),
     syncKey: (id: number) => req<KeyMutationResponseDTO>(`/keys/${id}/sync`, 'POST'),
+
+    // Step-Up Authentication & Privileged Key Reveal
+    verifyStepUp: (password: string, purpose: 'key_reveal' = 'key_reveal') =>
+      req<StepUpResponseDTO>('/auth/step-up', 'POST', { password, purpose }),
+    revokeStepUp: () => req<{ revoked: boolean }>('/auth/step-up/revoke', 'POST', {}),
+    async revealKey(id: number, stepUpToken: string, reason = ''): Promise<KeyRevealResponseDTO> {
+      const config = useRuntimeConfig()
+      const base = (config.public.apiBase || '/api/v1').replace(/\/$/, '')
+      const accessToken = getAccessToken()
+      const resp = await fetch(`${base}/keys/${id}/reveal`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          ...(stepUpToken ? { 'X-CloseAI-Step-Up-Token': stepUpToken } : {})
+        },
+        body: JSON.stringify({ reason })
+      })
+      const payload = await resp.json().catch(() => null) as Record<string, any> | null
+      if (!resp.ok || payload?.success === false) {
+        const failure = payload && typeof payload === 'object' && payload.error
+          ? payload
+          : {
+              success: false,
+              error: {
+                kind: resp.status === 403 ? 'permission_denied' : resp.status === 429 ? 'rate_limited' : 'unknown',
+                reason: payload?.reason || 'key.reveal_failed',
+                message: payload?.message || `Reveal failed (${resp.status})`
+              }
+            }
+        throw new InfraError(resp.status, failure as any)
+      }
+      return payload?.data as KeyRevealResponseDTO
+    },
+    listKeyRevealAudits: (params?: { page?: number, pageSize?: number, keyId?: number, outcome?: string, action?: string }) =>
+      req<ListEnvelope<KeyRevealAuditDTO>>(`/audit/key-reveals${buildQuery(params)}`, 'GET'),
 
     // Sync Tasks
     listSyncTasks: (params?: { page?: number, pageSize?: number, status?: string, entityType?: string, nodeId?: number }) =>
