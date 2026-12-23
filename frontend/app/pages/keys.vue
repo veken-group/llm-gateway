@@ -535,11 +535,12 @@ function expansionNav(id: number) {
           >
             {{ row.original.alias }}
           </button>
-          <VCopyableText
-            :value="row.original.keyPrefix || '—'"
-            mono
-            class="text-[11px] text-muted"
-          />
+          <span
+            class="block truncate font-mono text-[11px] text-muted"
+            :title="text('脱敏前缀（不可用于 API 鉴权；如需获取新明文请点击右侧轮换）', 'Masked prefix only (not usable for auth; rotate key to issue a new secret)')"
+          >
+            {{ row.original.keyPrefix || '—' }}
+          </span>
         </div>
       </template>
 

@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +74,146 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 		}
 		json.NewEncoder(w).Encode(M{"status": "ready", "db": "ok", "bifrostLogsDb": state})
 	})
+
+	writeDiscoveryError := func(w http.ResponseWriter, status int, errType, code, message string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(M{
+			"error": M{
+				"message": message,
+				"type":    errType,
+				"code":    code,
+			},
+		})
+	}
+	extractVirtualKeys := func(r *http.Request) []string {
+		seen := map[string]bool{}
+		out := []string{}
+		add := func(v string) {
+			v = strings.TrimSpace(v)
+			if v != "" && !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+		add(r.Header.Get("x-bf-vk"))
+		if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
+			if len(authz) >= 7 && strings.EqualFold(authz[:7], "bearer ") {
+				add(authz[7:])
+			} else {
+				add(authz)
+			}
+		}
+		for _, hdr := range []string{"x-api-key", "api-key", "x-goog-api-key"} {
+			add(r.Header.Get(hdr))
+		}
+		for _, qk := range []string{"key", "api_key"} {
+			add(r.URL.Query().Get(qk))
+		}
+		return out
+	}
+	modelDiscovery := func(anthropic, single bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			candidates := extractVirtualKeys(r)
+			if len(candidates) == 0 {
+				writeDiscoveryError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Missing Virtual Key. Provide it via Authorization: Bearer <key>, x-api-key, or x-bf-vk.")
+				return
+			}
+			var discovered []service.DiscoveredModel
+			var lastErr error = service.ErrInvalidVirtualKey
+			hasMasked := false
+			for _, rawKey := range candidates {
+				if strings.Contains(rawKey, "...") {
+					hasMasked = true
+					continue
+				}
+				models, err := s.DiscoverModelsByKey(r.Context(), rawKey)
+				if err == nil {
+					discovered = models
+					lastErr = nil
+					break
+				}
+				lastErr = err
+				if !errors.Is(err, service.ErrInvalidVirtualKey) {
+					break
+				}
+			}
+			if lastErr != nil {
+				if errors.Is(lastErr, service.ErrInvalidVirtualKey) {
+					if hasMasked {
+						writeDiscoveryError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Provided key appears to be a masked prefix (contains '...'). Use the full plaintext Virtual Key shown once at creation or rotation.")
+						return
+					}
+					writeDiscoveryError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Invalid, disabled, or revoked Virtual Key.")
+					return
+				}
+				writeDiscoveryError(w, http.StatusInternalServerError, "server_error", "internal_error", "Failed to load authorized models.")
+				return
+			}
+			formatItem := func(m service.DiscoveredModel) M {
+				if anthropic {
+					return M{
+						"id":           m.FullModelName,
+						"type":         "model",
+						"display_name": m.DisplayName,
+						"created_at":   m.CreatedAt.UTC().Format(time.RFC3339),
+					}
+				}
+				return M{
+					"id":             m.FullModelName,
+					"object":         "model",
+					"created":        m.CreatedAt.Unix(),
+					"owned_by":       m.ProviderName,
+					"display_name":   m.DisplayName,
+					"context_window": m.ContextWindow,
+				}
+			}
+			if single {
+				target := strings.TrimPrefix(chi.URLParam(r, "*"), "/")
+				if decoded, e := url.PathUnescape(target); e == nil && decoded != "" {
+					target = decoded
+				}
+				if target != "" {
+					for _, m := range discovered {
+						if m.FullModelName == target {
+							w.Header().Set("Content-Type", "application/json")
+							_ = json.NewEncoder(w).Encode(formatItem(m))
+							return
+						}
+					}
+					writeDiscoveryError(w, http.StatusNotFound, "invalid_request_error", "model_not_found", "Model not found or not authorized for this Virtual Key.")
+					return
+				}
+			}
+			data := make([]M, 0, len(discovered))
+			for _, m := range discovered {
+				data = append(data, formatItem(m))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if anthropic {
+				var firstID, lastID any
+				if len(discovered) > 0 {
+					firstID = discovered[0].FullModelName
+					lastID = discovered[len(discovered)-1].FullModelName
+				}
+				_ = json.NewEncoder(w).Encode(M{
+					"data":     data,
+					"has_more": false,
+					"first_id": firstID,
+					"last_id":  lastID,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(M{
+				"object": "list",
+				"data":   data,
+			})
+		}
+	}
+	r.Get("/v1/models", modelDiscovery(false, false))
+	r.Get("/v1/models/*", modelDiscovery(false, true))
+	r.Get("/anthropic/v1/models", modelDiscovery(true, false))
+	r.Get("/anthropic/v1/models/*", modelDiscovery(true, true))
 	endpoint := func(kind, op string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			in := M{}

@@ -247,10 +247,52 @@ func exercise(t *testing.T, d *gorm.DB) {
 		t.Fatal("manual retry")
 	}
 
-	if v := post("keys/1/rotate", "")["plaintextKey"]; v == plain || v == "" {
+	probe := func(path string, hdrs map[string]string, status int) M {
+		req := httptest.NewRequest("GET", path, nil)
+		for k, v := range hdrs {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var v M
+		if json.Unmarshal(rec.Body.Bytes(), &v) != nil || rec.Code != status {
+			t.Fatalf("GET %s: expected %d got %d (%s)", path, status, rec.Code, rec.Body.String())
+		}
+		return v
+	}
+	// Missing, wrong, and masked keys must return 401
+	probe("/v1/models", nil, 401)
+	probe("/v1/models", map[string]string{"Authorization": "Bearer sk-bf-invalid"}, 401)
+	probe("/v1/models", map[string]string{"Authorization": "Bearer sk-bf-1234...abcd"}, 401)
+	// All standard header formats must return the key's exact authorized union (up/b, up/c)
+	for _, hdrs := range []map[string]string{
+		{"Authorization": "Bearer " + plain},
+		{"Authorization": plain},
+		{"x-api-key": plain},
+		{"x-bf-vk": plain},
+		{"api-key": plain},
+	} {
+		res := probe("/v1/models", hdrs, 200)
+		items := res["data"].([]any)
+		if res["object"] != "list" || len(items) != 2 || items[0].(M)["id"] != "up/b" || items[1].(M)["id"] != "up/c" {
+			t.Fatalf("unexpected /v1/models response: %#v", res)
+		}
+	}
+	probe("/v1/models/up/b", map[string]string{"Authorization": "Bearer " + plain}, 200)
+	probe("/v1/models/up/a", map[string]string{"Authorization": "Bearer " + plain}, 404)
+	anth := probe("/anthropic/v1/models", map[string]string{"x-api-key": plain}, 200)
+	if anth["has_more"] != false || anth["first_id"] != "up/b" || anth["last_id"] != "up/c" {
+		t.Fatalf("unexpected /anthropic/v1/models response: %#v", anth)
+	}
+
+	rotated := post("keys/1/rotate", "")["plaintextKey"].(string)
+	if rotated == plain || rotated == "" {
 		t.Fatal("rotate")
 	}
+	probe("/v1/models", map[string]string{"Authorization": "Bearer " + plain}, 401)
+	probe("/v1/models", map[string]string{"Authorization": "Bearer " + rotated}, 200)
 	post("keys/1/revoke", "")
+	probe("/v1/models", map[string]string{"Authorization": "Bearer " + rotated}, 401)
 	if _, ok := g.Policies["1"]; ok {
 		t.Fatal("revoke")
 	}

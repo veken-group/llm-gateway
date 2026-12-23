@@ -1,17 +1,31 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"github.com/closeai/backend/internal/adapter"
 	"github.com/closeai/backend/internal/crypto"
 	. "github.com/closeai/backend/internal/domain"
 	"github.com/ronannnn/infra/msg"
 	"gorm.io/gorm"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
+
+var ErrInvalidVirtualKey = errors.New("invalid virtual key")
+
+type DiscoveredModel struct {
+	FullModelName string
+	ProviderName  string
+	DisplayName   string
+	ContextWindow int
+	CreatedAt     time.Time
+}
 
 type Service struct {
 	DB      *gorm.DB
@@ -446,6 +460,55 @@ func PreviewPackageImpact(d *gorm.DB, id int64, next []int64) M {
 	keep := count(d.Table("virtual_keys").Where("revoked_at IS NULL AND team_id IN (SELECT team_id FROM team_packages WHERE package_id=?) AND id IN (SELECT virtual_key_id FROM key_extra_models WHERE model_id IN ?)", id, removed))
 	return M{"packageId": id, "addedModels": models(d, diff(next, old), false), "removedModels": models(d, removed, false), "affectedTeams": teams, "affectedKeyCount": n, "keysRetainingRemovedViaExtra": keep}
 }
+func (s *Service) DiscoverModelsByKey(ctx context.Context, rawKey string) (out []DiscoveredModel, err error) {
+	defer Guard(&err)
+	rawKey = strings.TrimSpace(rawKey)
+	if rawKey == "" {
+		return nil, ErrInvalidVirtualKey
+	}
+	d := s.DB.WithContext(ctx)
+	var k VirtualKey
+	if e := d.Where("key_hash=? AND is_active AND revoked_at IS NULL", crypto.Hash(rawKey)).Take(&k).Error; e != nil {
+		if errors.Is(e, gorm.ErrRecordNotFound) {
+			return nil, ErrInvalidVirtualKey
+		}
+		return nil, e
+	}
+	_, _, effective := EffectiveModels(d, k)
+	seen := map[string]bool{}
+	out = make([]DiscoveredModel, 0, len(effective))
+	for _, m := range effective {
+		full, _ := m["fullModelName"].(string)
+		if full == "" || seen[full] {
+			continue
+		}
+		seen[full] = true
+		prov, _ := m["providerName"].(string)
+		disp, _ := m["displayName"].(string)
+		ctxWin := 0
+		if n, ok := m["contextWindow"].(json.Number); ok {
+			if parsed, e := n.Int64(); e == nil {
+				ctxWin = int(parsed)
+			}
+		}
+		created := k.CreatedAt
+		if rawTs, ok := m["createdAt"].(string); ok {
+			if parsed, e := time.Parse(time.RFC3339Nano, rawTs); e == nil {
+				created = parsed
+			}
+		}
+		out = append(out, DiscoveredModel{
+			FullModelName: full,
+			ProviderName:  prov,
+			DisplayName:   disp,
+			ContextWindow: ctxWin,
+			CreatedAt:     created,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FullModelName < out[j].FullModelName })
+	return out, nil
+}
+
 func PreviewTeamPackages(d *gorm.DB, id int64, next []int64) M {
 	extract := func(a []M) []int64 {
 		v := []int64{}
