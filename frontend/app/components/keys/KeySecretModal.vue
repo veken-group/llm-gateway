@@ -30,10 +30,10 @@ const curlSnippet = computed(() => {
 })
 
 async function copySnippet() {
-  try {
-    await navigator.clipboard.writeText(curlSnippet.value)
+  const ok = await writeClipboardText(curlSnippet.value)
+  if (ok) {
     toast.add({ title: text('调用示例已复制', 'cURL snippet copied'), color: 'success', icon: 'i-lucide-check' })
-  } catch {
+  } else {
     toast.add({ title: text('复制失败', 'Failed to copy'), color: 'error' })
   }
 }

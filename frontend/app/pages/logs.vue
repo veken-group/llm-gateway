@@ -150,10 +150,10 @@ function rowMenuItems(row: AuditLogSummaryDTO): DropdownMenuItem[] {
       label: text('复制 Log ID', 'Copy Log ID'),
       icon: 'i-lucide-copy',
       onSelect: async () => {
-        try {
-          await navigator.clipboard.writeText(row.id)
-          toast.add({ title: text('已复制 Log ID', 'Log ID copied'), color: 'success' })
-        } catch {
+        const ok = await writeClipboardText(row.id)
+        if (ok) {
+          toast.add({ title: text('已复制 Log ID', 'Log ID copied'), color: 'success', icon: 'i-lucide-check' })
+        } else {
           toast.add({ title: text('复制失败', 'Copy failed'), color: 'error' })
         }
       }

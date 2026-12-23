@@ -1,3 +1,7 @@
+const clipboardUtilPath = decodeURIComponent(
+  new URL('./app/utils/clipboard.ts', import.meta.url).pathname
+).replace(/^\/([A-Za-z]:)/, '$1')
+
 export default defineNuxtConfig({
   modules: [
     'v-nuxt-ui',
@@ -7,6 +11,9 @@ export default defineNuxtConfig({
   ],
   ssr: false,
   devtools: { enabled: false },
+  alias: {
+    '#v/utils/clipboard': clipboardUtilPath
+  },
   css: ['~/assets/css/main.css'],
   ui: {
     fonts: false
