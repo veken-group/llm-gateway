@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/closeai/backend/internal/config"
+	"github.com/closeai/backend/internal/crypto"
 	. "github.com/closeai/backend/internal/domain"
 	"github.com/closeai/backend/internal/service"
 	"github.com/go-chi/chi/v5"
@@ -86,36 +88,64 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 			},
 		})
 	}
-	extractVirtualKeys := func(r *http.Request) []string {
+	extractVirtualKeys := func(r *http.Request) ([]string, []string) {
 		seen := map[string]bool{}
 		out := []string{}
+		hdrNames := []string{}
 		add := func(v string) {
 			v = strings.TrimSpace(v)
+			// Strip accidental surrounding quotes (e.g. copied from JSON/YAML/shell)
+			v = strings.Trim(v, `"'`)
+			v = strings.TrimSpace(v)
+			// Strip repeated scheme prefixes (e.g. "Bearer Bearer sk-bf-..." or "Token sk-bf-...")
+			for {
+				lower := strings.ToLower(v)
+				switch {
+				case strings.HasPrefix(lower, "bearer "):
+					v = strings.TrimSpace(v[7:])
+				case strings.HasPrefix(lower, "token "):
+					v = strings.TrimSpace(v[6:])
+				case strings.HasPrefix(lower, "api-key "):
+					v = strings.TrimSpace(v[8:])
+				default:
+					goto done
+				}
+				v = strings.Trim(v, `"'`)
+				v = strings.TrimSpace(v)
+			}
+		done:
 			if v != "" && !seen[v] {
 				seen[v] = true
 				out = append(out, v)
 			}
 		}
-		add(r.Header.Get("x-bf-vk"))
-		if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
-			if len(authz) >= 7 && strings.EqualFold(authz[:7], "bearer ") {
-				add(authz[7:])
-			} else {
-				add(authz)
-			}
+		if v := r.Header.Get("x-bf-vk"); strings.TrimSpace(v) != "" {
+			hdrNames = append(hdrNames, "x-bf-vk")
+			add(v)
+		}
+		if authz := r.Header.Get("Authorization"); strings.TrimSpace(authz) != "" {
+			hdrNames = append(hdrNames, "Authorization")
+			add(authz)
 		}
 		for _, hdr := range []string{"x-api-key", "api-key", "x-goog-api-key"} {
-			add(r.Header.Get(hdr))
+			if v := r.Header.Get(hdr); strings.TrimSpace(v) != "" {
+				hdrNames = append(hdrNames, hdr)
+				add(v)
+			}
 		}
 		for _, qk := range []string{"key", "api_key"} {
-			add(r.URL.Query().Get(qk))
+			if v := r.URL.Query().Get(qk); strings.TrimSpace(v) != "" {
+				hdrNames = append(hdrNames, "query:"+qk)
+				add(v)
+			}
 		}
-		return out
+		return out, hdrNames
 	}
 	modelDiscovery := func(anthropic, single bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			candidates := extractVirtualKeys(r)
+			candidates, hdrNames := extractVirtualKeys(r)
 			if len(candidates) == 0 {
+				l.Warnw("model discovery 401: missing virtual key", "path", r.URL.Path, "ua", r.UserAgent())
 				writeDiscoveryError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Missing Virtual Key. Provide it via Authorization: Bearer <key>, x-api-key, or x-bf-vk.")
 				return
 			}
@@ -140,6 +170,11 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 			}
 			if lastErr != nil {
 				if errors.Is(lastErr, service.ErrInvalidVirtualKey) {
+					hints := make([]string, 0, len(candidates))
+					for _, c := range candidates {
+						hints = append(hints, fmt.Sprintf("len=%d,mask=%s", len(c), crypto.Mask(c)))
+					}
+					l.Warnw("model discovery 401: invalid virtual key", "path", r.URL.Path, "ua", r.UserAgent(), "headers", hdrNames, "candidates", hints)
 					if hasMasked {
 						writeDiscoveryError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Provided key appears to be a masked prefix (contains '...'). Use the full plaintext Virtual Key shown once at creation or rotation.")
 						return

@@ -267,6 +267,8 @@ func exercise(t *testing.T, d *gorm.DB) {
 	// All standard header formats must return the key's exact authorized union (up/b, up/c)
 	for _, hdrs := range []map[string]string{
 		{"Authorization": "Bearer " + plain},
+		{"Authorization": "Bearer Bearer " + plain},
+		{"Authorization": `Bearer "` + plain + `"`},
 		{"Authorization": plain},
 		{"x-api-key": plain},
 		{"x-bf-vk": plain},
