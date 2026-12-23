@@ -3,7 +3,7 @@ package adapter
 import (
 	"context"
 	"errors"
-	. "github.com/closeai/backend/internal/domain"
+	. "github.com/llm-gateway/backend/internal/domain"
 )
 
 var ErrMissing = errors.New("remote virtual key does not exist")

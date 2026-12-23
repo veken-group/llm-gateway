@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	. "github.com/closeai/backend/internal/adapter"
-	. "github.com/closeai/backend/internal/domain"
+	. "github.com/llm-gateway/backend/internal/adapter"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"sync"
 )
 

@@ -2,7 +2,7 @@ package worker
 
 import (
 	"context"
-	"github.com/closeai/backend/internal/service"
+	"github.com/llm-gateway/backend/internal/service"
 	"github.com/ronannnn/infra/components/cron"
 	"go.uber.org/zap"
 )

@@ -10,8 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/closeai/backend/internal/crypto"
-	. "github.com/closeai/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/crypto"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"github.com/ronannnn/infra/msg"
 	"github.com/ronannnn/infra/security/authn"
 	"gorm.io/gorm"
@@ -50,7 +50,7 @@ type StepUpManager struct {
 }
 
 func NewStepUp(db *gorm.DB, accessSecret string) *StepUpManager {
-	sum := sha256.Sum256([]byte(accessSecret + ":closeai:step-up:v1"))
+	sum := sha256.Sum256([]byte(accessSecret + ":llm-gateway:step-up:v1"))
 	return &StepUpManager{
 		DB:            db,
 		secret:        sum[:],

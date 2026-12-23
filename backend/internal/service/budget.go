@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/closeai/backend/internal/crypto"
-	. "github.com/closeai/backend/internal/domain"
+	"github.com/llm-gateway/backend/internal/crypto"
+	. "github.com/llm-gateway/backend/internal/domain"
 	"gorm.io/gorm"
 )
 

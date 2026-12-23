@@ -1,4 +1,4 @@
-module github.com/closeai/backend
+module github.com/llm-gateway/backend
 
 go 1.26.0
 
