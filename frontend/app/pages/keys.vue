@@ -233,11 +233,26 @@ const selectedCreateTeam = computed(() =>
   teams.value.find(t => t.id === keyForm.teamId) || null
 )
 
+const lastAutoAlias = ref('')
+
+function defaultAliasForUser(user?: UserDTO | null): string {
+  if (!user) return ''
+  const raw = (user.displayName || user.username || '').trim()
+  return raw.replace(/\s*[（(][\s\S]*$/, '').trim() || raw
+}
+
 watch(() => keyForm.userId, (uid) => {
   if (!editingKey.value && uid) {
     const u = users.value.find(x => x.id === uid)
-    if (u && u.teamId != null) {
-      keyForm.teamId = u.teamId
+    if (u) {
+      if (u.teamId != null) {
+        keyForm.teamId = u.teamId
+      }
+      const nextAlias = defaultAliasForUser(u)
+      if (!keyForm.alias.trim() || keyForm.alias.trim() === lastAutoAlias.value) {
+        keyForm.alias = nextAlias
+        lastAutoAlias.value = nextAlias
+      }
     }
   }
 })
@@ -268,11 +283,14 @@ function openCreate() {
     return
   }
   editingKey.value = null
-  const firstUser = users.value[0]
+  const scopedUserIds = quickFacets.value.userId as number[] | undefined
+  const initialUser = (scopedUserIds?.length ? users.value.find(u => u.id === scopedUserIds[0]) : null) || users.value[0]
+  const autoAlias = defaultAliasForUser(initialUser)
+  lastAutoAlias.value = autoAlias
   Object.assign(keyForm, {
-    userId: firstUser?.id || 0,
-    teamId: firstUser?.teamId ?? null,
-    alias: '',
+    userId: initialUser?.id || 0,
+    teamId: initialUser?.teamId ?? null,
+    alias: autoAlias,
     description: '',
     budgetUsd: '',
     budgetResetDuration: '1M',
