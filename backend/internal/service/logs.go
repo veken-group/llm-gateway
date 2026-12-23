@@ -17,6 +17,7 @@ import (
 )
 
 type LogStoreReader interface {
+	SelfBudget(context.Context, string) (M, error)
 	Read(context.Context, string, url.Values, http.ResponseWriter) (any, error)
 	Ping(context.Context) error
 }
@@ -390,10 +391,14 @@ func each(db *gorm.DB, cols string, fn func(record) error) error {
 	if db == nil {
 		return nil
 	}
-	rows, e := db.Select(cols).Rows()
+	e := scanRecords(db, cols, fn)
 	if missing(e) {
 		return nil
 	}
+	return e
+}
+func scanRecords(db *gorm.DB, cols string, fn func(record) error) error {
+	rows, e := db.Select(cols).Rows()
 	if e != nil {
 		return e
 	}

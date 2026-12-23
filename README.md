@@ -9,6 +9,7 @@
 - **容器编排 (`deploy/` + `docker-compose.yml`)**：一键拉起 PostgreSQL、Bifrost OSS、Go Backend、Nginx/Frontend 与零费用 Mock 上游 LLM
 
 ## 文档导航
+- [DeepSeek Harness 预算插件](plugins/dsh-closeai-budget/README.md) — 在 Web 和 Desktop 侧栏查看个人与团队预算及近期用量。
 - [架构设计](docs/ARCHITECTURE.md)
 - [接口与数据契约](docs/CONTRACT.md)
 - [部署指南](deploy/README.md)
@@ -18,4 +19,5 @@
 - `docs/` — 架构设计、契约文档与验收报告
 - `backend/` — Go 控制面服务、SQL 迁移、并集权限计算引擎、`BifrostAdapter` 与同步 Worker
 - `frontend/` — Nuxt 4 + `v-nuxt-ui` 管理后台
+- `plugins/` — DeepSeek Harness 插件（`dsh-closeai-budget`）
 - `deploy/` & `scripts/` — Docker / Nginx / Bifrost 配置、Mock 上游 LLM 与端到端验收脚本

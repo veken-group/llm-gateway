@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-type fakeLogs struct{}
+type fakeLogs struct{ service.Logs }
 
 func (fakeLogs) Ping(context.Context) error { return nil }
 func (fakeLogs) Read(_ context.Context, op string, _ url.Values, _ http.ResponseWriter) (any, error) {
@@ -93,7 +93,7 @@ func exercise(t *testing.T, d *gorm.DB) {
 	}
 	g := new(mock.Gateway)
 	s := &service.Service{DB: d, Box: c.Box, Factory: func(GatewayNode, string) adapter.GatewayAdapter { return g }}
-	r, e := New(s, fakeLogs{}, c, zap.NewNop().Sugar())
+	r, e := New(s, fakeLogs{service.Logs{Control: d, Store: d}}, c, zap.NewNop().Sugar())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -266,6 +266,47 @@ func exercise(t *testing.T, d *gorm.DB) {
 		}
 		return v
 	}
+	for _, path := range []string{"/api/v1/self/budget", "/v1/self/budget"} {
+		for _, tc := range []struct {
+			header, value string
+			status        int
+		}{
+			{"Authorization", "Bearer " + plain, 200}, {"x-bf-vk", plain, 200}, {"x-api-key", plain, 200},
+			{"", "", 401}, {"Authorization", "Bearer invalid", 401}, {"x-bf-vk", "sk-bf-1234...abcd", 401},
+		} {
+			req := httptest.NewRequest("GET", path, nil)
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			var body M
+			if rec.Code != tc.status || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") || rec.Header().Get("Pragma") != "no-cache" || rec.Header().Get("X-Content-Type-Options") != "nosniff" || strings.Contains(rec.Body.String(), plain) || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+				t.Fatalf("%s %s: HTTP %d or unsafe response", path, tc.header, rec.Code)
+			}
+			wrapped := strings.HasPrefix(path, "/api/")
+			if tc.status == 401 {
+				failure := body["error"].(M)
+				if wrapped && failure["reason"] != "key.invalid" || !wrapped && (failure["type"] != "authentication_error" || failure["code"] != "invalid_api_key") {
+					t.Fatal(failure)
+				}
+				continue
+			}
+			if wrapped {
+				body = body["data"].(M)
+			}
+			wantSource := "unavailable"
+			if d.Dialector.Name() == "postgres" {
+				wantSource = "logs"
+				if body["usage"].(M)["period"].(M)["cachedTokens"] != float64(10) {
+					t.Fatal("missing PostgreSQL log")
+				}
+			}
+			if body["key"].(M)["alias"] != "test" || body["effective"].(M)["source"] != wantSource {
+				t.Fatal("wrong budget", body["effective"], body["key"].(M)["alias"])
+			}
+		}
+	}
 	// Missing, wrong, and masked keys must return 401
 	probe("/v1/models", nil, 401)
 	probe("/v1/models", map[string]string{"Authorization": "Bearer sk-bf-invalid"}, 401)
@@ -362,6 +403,9 @@ func exercise(t *testing.T, d *gorm.DB) {
 	probe("/v1/models", map[string]string{"Authorization": "Bearer " + plain}, 401)
 	probe("/v1/models", map[string]string{"Authorization": "Bearer " + rotated}, 200)
 	post("keys/1/revoke", "")
+	for _, path := range []string{"/api/v1/self/budget", "/v1/self/budget"} {
+		probe(path, map[string]string{"x-api-key": rotated}, 401)
+	}
 	// Revoking key must cryptographically shred key_enc and reject reveal with 409
 	var shredded string
 	d.Table("virtual_keys").Where("id=1").Pluck("key_enc", &shredded)

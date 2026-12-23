@@ -708,6 +708,77 @@ CREATE INDEX IF NOT EXISTS idx_sync_tasks_idem ON sync_tasks(idempotency_key);
 
 ---
 
+### 3.13 Virtual Key 自助预算与剩余额度
+
+两个 GET 接口均使用完整 Virtual Key，无需管理员 JWT。推荐 `Authorization: Bearer <key>`、`x-bf-vk: <key>` 或 `x-api-key: <key>`。沿用模型发现的凭据提取顺序，先尝试 x-bf-vk，再尝试 Authorization、x-api-key、api-key、x-goog-api-key。兼容查询参数 key、api_key，建议使用请求头以避免 URL 日志记录凭据。响应禁止缓存（no-store、private）。
+
+| 路径 | HTTP 200 | HTTP 401 |
+| --- | --- | --- |
+| `/api/v1/self/budget` | §3.1 的 data 为下述 SelfBudget | error.kind 为 unauthenticated，error.reason 为 key.invalid |
+| `/v1/self/budget` | 直接返回 SelfBudget | error.type 为 authentication_error，error.code 为 invalid_api_key，附 message |
+
+缺失、错误、脱敏、停用或吊销的密钥均返回 401。其他读取错误返回 500，控制面使用标准错误封装，裸接口使用 server_error / internal_error。
+
+```ts
+type Budget = {
+  limit: number | null
+  spent: number
+  remaining: number | null
+  utilization: number | null
+  exceeded: boolean
+  unlimited: boolean
+  resetDuration: string
+  windowStart: string
+  nextResetAt: string
+  source: "bifrost" | "logs" | "unavailable"
+}
+type Usage = {
+  requests: number
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  totalTokens: number
+  cacheHitRate: number
+  cost: number
+}
+type SelfBudget = {
+  asOf: string
+  currency: "CNY"
+  currencySymbol: "¥"
+  key: {
+    id: number
+    alias: string
+    keyPrefix: string
+    userName: string
+    userDisplayName: string
+    isActive: true
+    tpmLimit: number | null
+    rpmLimit: number | null
+    budget: Budget
+  }
+  team: {
+    id: number
+    code: string
+    name: string
+    tpmLimit: number | null
+    rpmLimit: number | null
+    budget: Budget
+  } | null
+  effective: Budget & { limitingScope: "key" | "team" | "none" }
+  usage: {
+    period: Usage & { successRequests: number, errorRequests: number }
+    last24h: Usage
+  }
+}
+```
+
+- 时间为 UTC RFC 3339。金额按 CNY 展示，沿用数据库数值，不做汇率转换。keyPrefix 仅含脱敏值。无团队时 team 为 null。
+- limit 取 CloseAI 配置。无上限时 unlimited 为 true，limit、remaining、utilization 均为 null，exceeded 为 false。有上限时 remaining 取 0 和 limit − spent 的较大值，spent ≥ limit 即超限。utilization 为 spent / limit，可大于 1。上限为零时，未消费取 0，已有消费取 1。
+- effective 完整复制剩余额度较小的有限预算，持平选 key；只有一方有限时选该方；均无限时复制 key 并标记 none。团队与密钥的结算窗口可不同。
+- Bifrost 预算按主节点优先、节点 ID 升序匹配，同一绑定取最新创建的记录。以 created_at（缺失时 last_reset）为滚动起点。无预算记录时使用控制面实体创建时间及周期。空周期默认 1M，s/m/h/d/w/M/Q/Y 分别按秒、分钟、小时、天、7 天、30 天、90 天、365 天计算。
+- 若 windowStart 晚于 last_reset，忽略旧周期用量。优先取本期正数 current_usage，否则用本期正数日志成本补足；两者均为零且有预算记录时来源仍为 bifrost。无预算记录时使用 logs；无可用数据时标记 unavailable，spent 的零值不能证明未消费。仅对配置上限的团队汇总未吊销成员密钥的日志。
+- usage 只统计当前密钥，period 为 [key.budget.windowStart, asOf)，last24h 为 [asOf − 24h, asOf)。日志缺失时各项为零。inputTokens 不含缓存读取，cacheHitRate 为缓存读取量除以总提示量，无提示时取零。日志 cost 为零时按模型目录补价，故 period.cost 与预算 spent 可能不同。
+
 ## 4. 统一端口与环境变量清单
 
 ### 4.1 容器内部与宿主机默认端口

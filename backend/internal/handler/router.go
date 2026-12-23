@@ -246,6 +246,42 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 			})
 		}
 	}
+	selfBudget := func(envelope bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			keys, _ := extractVirtualKeys(r)
+			for _, key := range keys {
+				data, err := logs.SelfBudget(r.Context(), key)
+				if errors.Is(err, service.ErrInvalidVirtualKey) {
+					continue
+				}
+				if err != nil {
+					if envelope {
+						h.Fail(w, r, errors.New("failed to load budget"), nil)
+					} else {
+						writeDiscoveryError(w, 500, "server_error", "internal_error", "Failed to load budget.")
+					}
+					return
+				}
+				if envelope {
+					h.SuccessSilently(w, r, nil, data)
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(data)
+				}
+				return
+			}
+			const message = "Missing or invalid Virtual Key."
+			if envelope {
+				h.Fail(w, r, msg.NewFailure(msg.Unauthenticated, "key.invalid", message), nil)
+			} else {
+				writeDiscoveryError(w, 401, "authentication_error", "invalid_api_key", message)
+			}
+		}
+	}
+	r.Get("/v1/self/budget", selfBudget(false))
 	r.Get("/v1/models", modelDiscovery(false, false))
 	r.Get("/v1/models/*", modelDiscovery(false, true))
 	r.Get("/anthropic/v1/models", modelDiscovery(true, false))
@@ -352,6 +388,7 @@ func New(s *service.Service, logs service.LogStoreReader, c config.Config, l *za
 		}
 	}
 	r.Route("/api/v1", func(api chi.Router) {
+		api.Get("/self/budget", selfBudget(true))
 		api.Post("/auth/login", endpoint("auth", "login"))
 		api.Post("/auth/refresh", endpoint("auth", "refresh"))
 		api.Group(func(p chi.Router) {
