@@ -3,7 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +24,31 @@ func TestBudgetWindow(t *testing.T) {
 	}
 	if _, _, e := budgetWindow(anchor, anchor, "0d"); e == nil {
 		t.Fatal("zero duration")
+	}
+}
+
+func TestSeriesGrid(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if lbl, _, n := seriesGrid(now, now); lbl != "" || n != 0 {
+		t.Fatal(lbl, n)
+	}
+	for _, tc := range []struct {
+		span  time.Duration
+		label string
+		count int
+	}{
+		{10 * time.Minute, "1m", 10},
+		{time.Hour, "5m", 12},
+		{24 * time.Hour, "1h", 24},
+		{48 * time.Hour, "3h", 16},
+		{5 * 24 * time.Hour, "6h", 20},
+		{30 * 24 * time.Hour, "1d", 30},
+		{90 * 24 * time.Hour, "4d", 23},
+	} {
+		lbl, _, n := seriesGrid(now.Add(-tc.span), now)
+		if lbl != tc.label || n != tc.count {
+			t.Fatalf("span %v: got %s (%d), want %s (%d)", tc.span, lbl, n, tc.label, tc.count)
+		}
 	}
 }
 
@@ -75,23 +100,58 @@ func TestSelfBudget(t *testing.T) {
 		}
 		return v
 	}
-	if expect("key", "unavailable", 0, 10.)["team"] != nil {
+	unavail := expect("key", "unavailable", 0, 10.)
+	if unavail["team"] != nil {
 		t.Fatal("unexpected team")
+	}
+	if len(unavail["usage"].(M)["last24h"].(M)["series"].([]M)) != 0 || len(unavail["usage"].(M)["period"].(M)["series"].([]M)) != 0 {
+		t.Fatal("expected empty series when logs unavailable")
 	}
 	logs.Store = nil
 	expect("key", "unavailable", 0, 10.)
 	logs.Store = db
 	exec("CREATE TABLE providers(id,name); INSERT INTO providers VALUES(1,'up'); CREATE TABLE models(id,provider_id,model_key,upstream_model,input_price_per_1m,cached_price_per_1m,output_price_per_1m,is_active); INSERT INTO models VALUES(1,1,'m','',2,1,4,true)")
-	exec("CREATE TABLE logs(timestamp datetime,virtual_key_id text,provider text,model text,status text,prompt_tokens integer,cached_read_tokens integer,completion_tokens integer,total_tokens integer,cost real)")
-	exec("INSERT INTO logs VALUES(?,'ext','up','m','success',1000000,500000,125000,0,0),(?,'backup','up','m','error',0,0,0,0,1),(?,'other','','','success',0,0,0,0,4),(?,'revoked','','','success',0,0,0,0,99),(?,'ext','','','success',0,0,0,0,99),(?,'ext','','','success',0,0,0,0,99)", now.Add(-2*time.Hour), anchor, now.Add(-time.Hour), now.Add(-time.Hour), anchor.Add(-time.Second), now.Add(time.Hour))
+	exec("CREATE TABLE logs(timestamp datetime,virtual_key_id text,provider text,model text,status text,latency real,prompt_tokens integer,cached_read_tokens integer,completion_tokens integer,total_tokens integer,cost real,error_details text)")
+	exec("INSERT INTO logs VALUES(?,'ext','up','m','success',1200,1000000,500000,125000,0,0,''),(?,'backup','up','m','error',400,0,0,0,0,1,'HTTP 429 rate_limit'),(?,'other','','','success',0,0,0,0,0,4,''),(?,'revoked','','','success',0,0,0,0,0,99,''),(?,'ext','','','success',0,0,0,0,0,99,''),(?,'ext','','','success',0,0,0,0,0,99,'')", now.Add(-2*time.Hour), anchor, now.Add(-time.Hour), now.Add(-time.Hour), anchor.Add(-time.Second), now.Add(time.Hour))
 	usage := expect("key", "logs", 3, 7.)["usage"].(M)
-	want := M{"requests": int64(1), "inputTokens": int64(500000), "cachedTokens": int64(500000), "outputTokens": int64(125000), "totalTokens": int64(1125000), "cost": 2., "cacheHitRate": 0.5}
-	if !reflect.DeepEqual(usage["last24h"], want) {
-		t.Fatal(usage)
+	recent := usage["last24h"].(M)
+	if recent["requests"] != int64(1) || recent["successRequests"] != int64(1) || recent["errorRequests"] != int64(0) || recent["rateLimited429"] != int64(0) ||
+		recent["inputTokens"] != int64(500000) || recent["cachedTokens"] != int64(500000) || recent["outputTokens"] != int64(125000) || recent["totalTokens"] != int64(1125000) ||
+		recent["cost"] != 2. || recent["cacheHitRate"] != 0.5 || recent["avgLatencyMs"] != 1200. || recent["p95LatencyMs"] != 1200. || recent["interval"] != "1h" ||
+		math.Abs(recent["avgRpm"].(float64)-1./1440.) > 1e-6 || math.Abs(recent["avgTpm"].(float64)-1125000./1440.) > 1e-3 {
+		t.Fatal(recent)
 	}
-	want["requests"], want["successRequests"], want["errorRequests"], want["cost"] = int64(2), int64(1), int64(1), 3.
-	if !reflect.DeepEqual(usage["period"], want) {
-		t.Fatal(usage)
+	recentSeries := recent["series"].([]M)
+	if len(recentSeries) != 24 {
+		t.Fatalf("expected 24 hourly buckets, got %d", len(recentSeries))
+	}
+	var sumReqs, sumToks int64
+	var sumCost float64
+	for _, pt := range recentSeries {
+		sumReqs += pt["requests"].(int64)
+		sumToks += pt["totalTokens"].(int64)
+		sumCost += pt["cost"].(float64)
+	}
+	if sumReqs != 1 || sumToks != 1125000 || sumCost != 2. {
+		t.Fatalf("last24h series mismatch: %d %d %f", sumReqs, sumToks, sumCost)
+	}
+	period := usage["period"].(M)
+	if period["requests"] != int64(2) || period["successRequests"] != int64(1) || period["errorRequests"] != int64(1) || period["rateLimited429"] != int64(1) ||
+		period["cost"] != 3. || period["avgLatencyMs"] != 800. || period["p95LatencyMs"] != 1200. || period["interval"] != "3h" {
+		t.Fatal(period)
+	}
+	periodSeries := period["series"].([]M)
+	if len(periodSeries) != 16 && len(periodSeries) != 17 {
+		t.Fatalf("expected ~16 3h buckets for 48h span, got %d", len(periodSeries))
+	}
+	sumReqs, sumToks, sumCost = 0, 0, 0
+	for _, pt := range periodSeries {
+		sumReqs += pt["requests"].(int64)
+		sumToks += pt["totalTokens"].(int64)
+		sumCost += pt["cost"].(float64)
+	}
+	if sumReqs != 2 || sumToks != 1125000 || sumCost != 3. {
+		t.Fatalf("period series mismatch: %d %d %f", sumReqs, sumToks, sumCost)
 	}
 	exec("CREATE TABLE governance_budgets(virtual_key_id text,team_id text,max_limit real,reset_duration text,last_reset datetime,current_usage real,created_at datetime)")
 	exec("INSERT INTO governance_budgets VALUES('backup',NULL,10,'1d',?,9,?),('ext',NULL,10,'1d',?,6,?)", now, now, anchor, anchor)

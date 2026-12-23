@@ -3,6 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -116,16 +119,113 @@ func (b budgetCycle) payload() M {
 	return m
 }
 
-func budgetUsage(m metrics, period bool) M {
-	row := m.row()
-	delete(row, "rateLimited429")
-	delete(row, "avgLatencyMs")
-	delete(row, "costUsd")
-	row["cost"] = m.cost
-	if !period {
-		delete(row, "successRequests")
-		delete(row, "errorRequests")
+type usageCollector struct {
+	total     metrics
+	latencies []float64
+	start     time.Time
+	interval  string
+	step      time.Duration
+	buckets   []metrics
+	minutes   float64
+}
+
+func seriesGrid(start, now time.Time) (string, time.Duration, int) {
+	elapsed := now.Sub(start)
+	if elapsed <= 0 {
+		return "", 0, 0
 	}
+	steps := []struct {
+		label  string
+		step   time.Duration
+		maxCnt int
+	}{
+		{"1m", time.Minute, 24},
+		{"5m", 5 * time.Minute, 24},
+		{"15m", 15 * time.Minute, 24},
+		{"30m", 30 * time.Minute, 24},
+		{"1h", time.Hour, 24},
+		{"3h", 3 * time.Hour, 24},
+		{"6h", 6 * time.Hour, 28},
+		{"12h", 12 * time.Hour, 28},
+		{"1d", 24 * time.Hour, 31},
+	}
+	for _, s := range steps {
+		if n := int(math.Ceil(float64(elapsed) / float64(s.step))); n <= s.maxCnt {
+			return s.label, s.step, max(1, n)
+		}
+	}
+	days := max(2, int(math.Ceil(elapsed.Hours()/(24*24))))
+	step := time.Duration(days) * 24 * time.Hour
+	n := min(31, max(1, int(math.Ceil(float64(elapsed)/float64(step)))))
+	return fmt.Sprintf("%dd", days), step, n
+}
+
+func newUsageCollector(start, now time.Time, fixedInterval string, fixedStep time.Duration, fixedCount int) usageCollector {
+	interval, step, count := fixedInterval, fixedStep, fixedCount
+	if count <= 0 && fixedStep <= 0 {
+		interval, step, count = seriesGrid(start, now)
+	}
+	var buckets []metrics
+	if count > 0 {
+		buckets = make([]metrics, count)
+	}
+	return usageCollector{
+		start:    start,
+		interval: interval,
+		step:     step,
+		buckets:  buckets,
+		minutes:  max(1., now.Sub(start).Minutes()),
+	}
+}
+
+func (u *usageCollector) add(x record) {
+	u.total.add(x)
+	u.latencies = append(u.latencies, x.Latency)
+	if len(u.buckets) > 0 && u.step > 0 {
+		idx := int(x.Timestamp.Sub(u.start) / u.step)
+		if idx < 0 {
+			idx = 0
+		} else if idx >= len(u.buckets) {
+			idx = len(u.buckets) - 1
+		}
+		u.buckets[idx].add(x)
+	}
+}
+
+func (u usageCollector) payload(available bool) M {
+	row := u.total.row()
+	delete(row, "costUsd")
+	row["cost"] = u.total.cost
+	row["avgRpm"] = float64(u.total.requests) / u.minutes
+	row["avgTpm"] = float64(u.total.total) / u.minutes
+	p95 := 0.
+	if len(u.latencies) > 0 {
+		sort.Float64s(u.latencies)
+		p95 = u.latencies[int(math.Ceil(.95*float64(len(u.latencies))))-1]
+	}
+	row["p95LatencyMs"] = p95
+	row["interval"] = u.interval
+	series := []M{}
+	if available && len(u.buckets) > 0 {
+		series = make([]M, 0, len(u.buckets))
+		for i, b := range u.buckets {
+			rate := 0.
+			if b.prompt > 0 {
+				rate = float64(b.cached) / float64(b.prompt)
+			}
+			series = append(series, M{
+				"timestamp":    u.start.Add(time.Duration(i) * u.step),
+				"requests":     b.requests,
+				"inputTokens":  b.input,
+				"cachedTokens": b.cached,
+				"outputTokens": b.output,
+				"totalTokens":  b.total,
+				"cacheHitRate": rate,
+				"cost":         b.cost,
+			})
+		}
+	}
+	row["series"] = series
 	return row
 }
 
@@ -161,7 +261,7 @@ func (l Logs) SelfBudget(ctx context.Context, rawKey string) (out M, err error) 
 			return false
 		}
 		db := store.Table("logs").Where("virtual_key_id IN ? AND timestamp>=? AND timestamp<?", ids, start, now)
-		e := scanRecords(db, "timestamp,provider,model,status,cost,prompt_tokens,cached_read_tokens,completion_tokens,total_tokens", func(x record) error {
+		e := scanRecords(db, "timestamp,provider,model,status,COALESCE(latency,0) AS latency,COALESCE(cost,0) AS cost,prompt_tokens,cached_read_tokens,completion_tokens,total_tokens,(status='error' AND (lower(coalesce(error_details,'')) LIKE '%rate!_limit%' ESCAPE '!' OR coalesce(error_details,'') LIKE '%429%')) AS limited", func(x record) error {
 			x.Cost = resolveCost(x, prices)
 			add(x)
 			return nil
@@ -179,7 +279,8 @@ func (l Logs) SelfBudget(ctx context.Context, rawKey string) (out M, err error) 
 	if day.Before(start) {
 		start = day
 	}
-	var period, recent metrics
+	period := newUsageCollector(key.start, now, "", 0, 0)
+	recent := newUsageCollector(day, now, "1h", time.Hour, 24)
 	available := readLogs(ids, start, func(x record) {
 		if !x.Timestamp.Before(key.start) {
 			period.add(x)
@@ -188,7 +289,7 @@ func (l Logs) SelfBudget(ctx context.Context, rawKey string) (out M, err error) 
 			recent.add(x)
 		}
 	})
-	key.reconcile(period.cost, available)
+	key.reconcile(period.total.cost, available)
 	effective, scope := key, "none"
 	if key.limit != nil {
 		scope = "key"
@@ -216,5 +317,5 @@ func (l Logs) SelfBudget(ctx context.Context, rawKey string) (out M, err error) 
 	result["limitingScope"] = scope
 	return M{"asOf": now, "currency": "CNY", "currencySymbol": "¥",
 		"key":  M{"id": k.Id, "alias": k.Alias, "keyPrefix": crypto.Mask(rawKey), "userName": u.Username, "userDisplayName": u.DisplayName, "isActive": k.IsActive, "tpmLimit": k.TpmLimit, "rpmLimit": k.RpmLimit, "budget": key.payload()},
-		"team": team, "effective": result, "usage": M{"period": budgetUsage(period, true), "last24h": budgetUsage(recent, false)}}, nil
+		"team": team, "effective": result, "usage": M{"period": period.payload(available), "last24h": recent.payload(available)}}, nil
 }
