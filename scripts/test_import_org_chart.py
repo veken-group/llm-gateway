@@ -154,7 +154,7 @@ def make_main_fixture():
         "d3": [("♂ 张三", "运营部", "运营专员")],
         "dup1": [("♀ 赵六", "重复部", "专员")],
         "dup2": [("♂ 钱七", "重复部", "专员")],
-        LONG_NODE_ID: [("♂ 孙八", "超长标识部门", "超长职位" + "x" * 200)],
+        LONG_NODE_ID: [("♂ 孙八" + "名" * 160, "超长标识部门", "超长职位" + "x" * 200)],
         "d_longname": [("♀ 周九", "长部门", "经理")],
         "t2": [("♀ 王二", "业务线", "总监")],
         "d5": [("♂ 吴十", "子部门", "专员")],
@@ -251,11 +251,13 @@ class ParseAndPlanTests(_SyntheticCase):
         self.assertEqual(sorted(u.username for u in d1_users), ["oa-d1-001", "oa-d1-002", "oa-d1-003"])
         self.assertEqual(
             sorted(u.display_name for u in d1_users),
-            sorted(["张三（工程师）", "李四（工程师）", "李四（经理）"]),
+            sorted(["张三", "李四", "李四"]),
         )
         for user in d1_users:
             self.assertNotIn("♀", user.display_name)
             self.assertNotIn("♂", user.display_name)
+            self.assertNotIn("（", user.display_name)
+            self.assertNotIn("(", user.display_name)
 
         # Duplicate sibling path disambiguated deterministically.
         self.assertEqual(teams_by_node["dup1"].name, "总部 / 重复部")
@@ -265,9 +267,10 @@ class ParseAndPlanTests(_SyntheticCase):
         self.assertLessEqual(len(teams_by_node[LONG_NODE_ID].code), 100)
         self.assertLessEqual(len(teams_by_node[LONG_NODE_ID].users[0].username), 120)
         self.assertLessEqual(len(teams_by_node["d_longname"].name), 150)
-        long_job_display = teams_by_node[LONG_NODE_ID].users[0].display_name
-        self.assertLessEqual(len(long_job_display), 150)
-        self.assertTrue(long_job_display.endswith("…"))
+        long_name_display = teams_by_node[LONG_NODE_ID].users[0].display_name
+        self.assertLessEqual(len(long_name_display), 150)
+        self.assertTrue(long_name_display.endswith("…"))
+        self.assertNotIn("超长职位", long_name_display)
 
         self.assertEqual(stats.max_team_code_len, 100)
         self.assertLessEqual(stats.max_team_name_len, 150)

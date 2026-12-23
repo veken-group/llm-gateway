@@ -664,11 +664,7 @@ def build_plan(model: OrgModel, reserved_names: Optional[Set[str]] = None) -> Im
         for seq, occurrence in enumerate(occurrences, start=1):
             username = _plan_username(node_id, seq, used_usernames)
             used_usernames.add(username)
-            if occurrence.job:
-                display_name = f"{occurrence.name}（{occurrence.job}）"
-            else:
-                display_name = occurrence.name
-            display_name = _truncate_text(display_name, MAX_DISPLAY_NAME_LEN)
+            display_name = _truncate_text(occurrence.name, MAX_DISPLAY_NAME_LEN)
             user_plans.append(
                 UserPlan(
                     node_id=node_id,
