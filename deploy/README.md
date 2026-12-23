@@ -8,7 +8,6 @@
 | `bifrost`（数据面） | `closeai-bifrost` | `maximhq/bifrost:v2.9.2` | `8080` | `${CLOSEAI_GATEWAY_PORT:-18081}` |
 | `backend`（Go 控制面） | `closeai-backend` | `closeai-backend:1.0.0`（`alpine:3.21` 运行） | `8090` | 仅内部网络 |
 | `postgres`（双库） | `closeai-postgres` | `postgres:17.4-alpine` | `5432` | 仅内部网络 |
-| `mock-llm`（零费用验收） | `closeai-mock-llm` | `closeai-mock-llm:1.0.0`（`python:3.12-alpine` 运行） | `18091` | 仅内部网络 |
 
 所有服务都位于内部桥接网络 `closeai_net`，配置了 `healthcheck`、`restart: unless-stopped` 与 `mem_limit`，并通过 `depends_on.condition: service_healthy` 保证 `postgres` → `bifrost` / `backend` → `portal` 的就绪顺序。
 
@@ -17,10 +16,10 @@
 ## 1. 环境要求
 
 - Docker Engine 24+（启用 BuildKit）与 Docker Compose v2（`docker compose` 命令）。
-- 可用内存建议 ≥ 4 GB（容器限额：Postgres 1g、Bifrost 1g、Backend 512m、Portal 256m、Mock LLM 128m）。
+- 可用内存建议 ≥ 4 GB（容器限额：Postgres 1g、Bifrost 1g、Backend 512m、Portal 256m）。
 - 磁盘 ≥ 5 GB（镜像 + Postgres/Bifrost 数据卷）。
 - 构建机可访问 Go 模块代理、npm/pnpm 源与 Docker 镜像仓库；若需离线部署，请预先 `docker build` 并 `docker save` / `docker load`。
-- 首次启动需要构建 `backend`、`portal`、`mock-llm` 三个本地镜像，仓库中需存在 `backend/` 与 `frontend/` 源码。
+- 首次启动需要构建 `backend`、`portal` 两个本地镜像，仓库中需存在 `backend/` 与 `frontend/` 源码。
 
 ---
 

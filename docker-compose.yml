@@ -59,34 +59,6 @@ services:
     networks:
       - closeai_net
 
-  mock-llm:
-    build:
-      context: ./deploy/mock-llm
-      dockerfile: Dockerfile
-    image: closeai-mock-llm:1.0.0
-    container_name: closeai-mock-llm
-    restart: unless-stopped
-    environment:
-      MOCK_LLM_HOST: 0.0.0.0
-      MOCK_LLM_PORT: "18091"
-    expose:
-      - "18091"
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:18091/health', timeout=2).status == 200 else 1)",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-    mem_limit: "128m"
-    networks:
-      - closeai_net
-
   backend:
     build:
       context: .
