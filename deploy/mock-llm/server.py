@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-cost mock upstream LLM service for CloseAI end-to-end verification.
+"""Zero-cost mock upstream LLM service for llm-gateway end-to-end verification.
 
 Uses only the Python standard library (no third-party pip dependencies).
 Listens on 0.0.0.0:18091 (override with MOCK_LLM_HOST / MOCK_LLM_PORT).
@@ -248,7 +248,7 @@ def split_text(text, parts=3):
 
 class MockLLMHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "CloseAIMockLLM/1.0"
+    server_version = "LLMGatewayMockLLM/1.0"
 
     # -- low-level I/O ---------------------------------------------------
 

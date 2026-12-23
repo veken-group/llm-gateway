@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CloseAI end-to-end smoke test wrapper.
+# llm-gateway end-to-end smoke test wrapper.
 # Loads .env (if present) and invokes scripts/e2e_smoke.py with Python 3.
 set -euo pipefail
 

@@ -359,13 +359,19 @@ class ParseAndPlanTests(_SyntheticCase):
         with open(env_path, "w", encoding="utf-8") as handle:
             handle.write(
                 "# comment\n"
-                f"CLOSEAI_ADMIN_USERNAME={TEST_ADMIN_USERNAME}\n"
-                f'export CLOSEAI_ADMIN_PASSWORD="{TEST_ADMIN_PASSWORD}"\n'
+                f"LLM_GATEWAY_ADMIN_USERNAME={TEST_ADMIN_USERNAME}\n"
+                f'export LLM_GATEWAY_ADMIN_PASSWORD="{TEST_ADMIN_PASSWORD}"\n'
             )
         clean_env = {
             key: value
             for key, value in os.environ.items()
-            if key not in (importer.ENV_USERNAME, importer.ENV_PASSWORD)
+            if key
+            not in (
+                importer.ENV_USERNAME,
+                importer.ENV_PASSWORD,
+                importer.LEGACY_ENV_USERNAME,
+                importer.LEGACY_ENV_PASSWORD,
+            )
         }
         with mock.patch.dict(os.environ, clean_env, clear=True):
             self.assertEqual(
@@ -376,6 +382,60 @@ class ParseAndPlanTests(_SyntheticCase):
                 self.assertEqual(
                     importer.load_credentials(env_path),
                     ("env-user", TEST_ADMIN_PASSWORD),
+                )
+            # Legacy CLOSEAI_* env vars are still honored as a fallback, but the
+            # new LLM_GATEWAY_* env vars win when both are present.
+            with mock.patch.dict(
+                os.environ,
+                {
+                    importer.ENV_USERNAME: "env-user",
+                    importer.LEGACY_ENV_USERNAME: "legacy-user",
+                },
+            ):
+                self.assertEqual(
+                    importer.load_credentials(env_path),
+                    ("env-user", TEST_ADMIN_PASSWORD),
+                )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    importer.ENV_USERNAME: "",
+                    importer.LEGACY_ENV_USERNAME: "legacy-user",
+                    importer.LEGACY_ENV_PASSWORD: "legacy-pass",
+                },
+            ):
+                self.assertEqual(
+                    importer.load_credentials(env_path),
+                    ("legacy-user", "legacy-pass"),
+                )
+
+    def test_legacy_closeai_env_file_is_still_supported(self):
+        env_path = os.path.join(self._tmp.name, "legacy.env")
+        with open(env_path, "w", encoding="utf-8") as handle:
+            handle.write(
+                f"CLOSEAI_ADMIN_USERNAME={TEST_ADMIN_USERNAME}\n"
+                f"CLOSEAI_ADMIN_PASSWORD={TEST_ADMIN_PASSWORD}\n"
+            )
+        clean_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key
+            not in (
+                importer.ENV_USERNAME,
+                importer.ENV_PASSWORD,
+                importer.LEGACY_ENV_USERNAME,
+                importer.LEGACY_ENV_PASSWORD,
+            )
+        }
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(
+                importer.load_credentials(env_path),
+                (TEST_ADMIN_USERNAME, TEST_ADMIN_PASSWORD),
+            )
+            with mock.patch.dict(os.environ, {importer.ENV_USERNAME: "new-env-user"}):
+                self.assertEqual(
+                    importer.load_credentials(env_path),
+                    ("new-env-user", TEST_ADMIN_PASSWORD),
                 )
 
 
@@ -633,8 +693,8 @@ class _ServerCase(_SyntheticCase):
         self.env_path = os.path.join(self._tmp.name, ".env")
         with open(self.env_path, "w", encoding="utf-8") as handle:
             handle.write(
-                f"CLOSEAI_ADMIN_USERNAME={TEST_ADMIN_USERNAME}\n"
-                f"CLOSEAI_ADMIN_PASSWORD={TEST_ADMIN_PASSWORD}\n"
+                f"LLM_GATEWAY_ADMIN_USERNAME={TEST_ADMIN_USERNAME}\n"
+                f"LLM_GATEWAY_ADMIN_PASSWORD={TEST_ADMIN_PASSWORD}\n"
             )
 
     def run_cli(self, base_url, *extra):

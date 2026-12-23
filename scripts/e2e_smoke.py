@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CloseAI end-to-end smoke test (Python 3 standard library only).
+"""llm-gateway end-to-end smoke test (Python 3 standard library only).
 
 Runs against a `docker compose up -d --wait` stack and verifies the full
 control-plane + Bifrost data-plane loop:
@@ -59,14 +59,23 @@ def _load_dotenv():
 
 _load_dotenv()
 
-WEB_PORT = os.environ.get("CLOSEAI_WEB_PORT", "18080")
-GATEWAY_PORT = os.environ.get("CLOSEAI_GATEWAY_PORT", "18081")
-API_BASE = (os.environ.get("CLOSEAI_BASE_URL") or f"http://127.0.0.1:{WEB_PORT}").rstrip("/")
+def _env(name, default=None):
+    """Read LLM_GATEWAY_<name>, falling back to legacy CLOSEAI_<name>."""
+    for prefix in ("LLM_GATEWAY_", "CLOSEAI_"):
+        value = os.environ.get(prefix + name)
+        if value:
+            return value
+    return default
+
+
+WEB_PORT = _env("WEB_PORT", "18080")
+GATEWAY_PORT = _env("GATEWAY_PORT", "18081")
+API_BASE = (_env("BASE_URL") or f"http://127.0.0.1:{WEB_PORT}").rstrip("/")
 GATEWAY_BASE = (
-    os.environ.get("CLOSEAI_GATEWAY_URL") or f"http://127.0.0.1:{GATEWAY_PORT}"
+    _env("GATEWAY_URL") or f"http://127.0.0.1:{GATEWAY_PORT}"
 ).rstrip("/")
-ADMIN_USERNAME = os.environ.get("CLOSEAI_ADMIN_USERNAME", "admin")
-ADMIN_PASSWORD = os.environ.get("CLOSEAI_ADMIN_PASSWORD", "")
+ADMIN_USERNAME = _env("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = _env("ADMIN_PASSWORD", "")
 
 HEALTH_TIMEOUT = float(os.environ.get("E2E_HEALTH_TIMEOUT", "60"))
 SYNC_TIMEOUT = float(os.environ.get("E2E_SYNC_TIMEOUT", "90"))
@@ -214,7 +223,7 @@ def check_health():
             raise SmokeFailure(f"GET /readyz bifrostLogsDb not ok: {body[:300]}")
         return True
 
-    wait_for("Portal /readyz (closeai + bifrost DBs)", probe_readyz, HEALTH_TIMEOUT, 1.0)
+    wait_for("Portal /readyz (llm_gateway + bifrost DBs)", probe_readyz, HEALTH_TIMEOUT, 1.0)
     info("GET /readyz -> 200 db=ok bifrostLogsDb=ok")
 
     def probe_bifrost_health():
@@ -237,7 +246,7 @@ def check_health():
 def check_auth():
     step("2. Admin authentication")
     if not ADMIN_PASSWORD:
-        fail("CLOSEAI_ADMIN_PASSWORD is not set (provide .env or export it before running)")
+        fail("LLM_GATEWAY_ADMIN_PASSWORD (or legacy CLOSEAI_ADMIN_PASSWORD) is not set (provide .env or export it before running)")
     data = api_data(
         "POST",
         "/api/v1/auth/login",
@@ -705,7 +714,7 @@ def check_cached_streaming_and_observability(
     step("10. Long system prompt, SSE streaming, usage, logs, and NDJSON export")
 
     long_system = (
-        "You are the CloseAI end-to-end verification assistant. "
+        "You are the llm-gateway end-to-end verification assistant. "
         "Follow instructions carefully, preserve determinism, and keep answers concise. "
     ) * 60
     if len(long_system) < 1000:

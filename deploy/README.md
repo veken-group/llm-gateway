@@ -1,15 +1,15 @@
-# CloseAI 部署与运维手册
+# llm-gateway 部署与运维手册
 
-本目录与根目录的 `Dockerfile.backend`、`Dockerfile.frontend`、`docker-compose.yml`、`.env.example` 共同组成 CloseAI 的全容器化部署方案。整套栈包括：
+本目录与根目录的 `Dockerfile.backend`、`Dockerfile.frontend`、`docker-compose.yml`、`.env.example` 共同组成 llm-gateway 的全容器化部署方案。整套栈包括：
 
 | 服务 | 容器名 | 镜像 | 容器端口 | 宿主机端口 |
 | :--- | :--- | :--- | :--- | :--- |
-| `portal`（Nuxt SPA + Nginx 反代） | `closeai-portal` | `closeai-portal:1.0.0`（`nginx:1.27-alpine` 运行） | `80` | `${CLOSEAI_WEB_PORT:-18080}` |
-| `bifrost`（数据面） | `closeai-bifrost` | `maximhq/bifrost:v2.9.2` | `8080` | `${CLOSEAI_GATEWAY_PORT:-18081}` |
-| `backend`（Go 控制面） | `closeai-backend` | `closeai-backend:1.0.0`（`alpine:3.21` 运行） | `8090` | 仅内部网络 |
-| `postgres`（双库） | `closeai-postgres` | `postgres:17.4-alpine` | `5432` | 仅内部网络 |
+| `portal`（Nuxt SPA + Nginx 反代） | `llm-gateway-portal` | `llm-gateway-portal:1.0.0`（`nginx:1.27-alpine` 运行） | `80` | `${LLM_GATEWAY_WEB_PORT:-18080}` |
+| `bifrost`（数据面） | `llm-gateway-bifrost` | `maximhq/bifrost:v2.9.2` | `8080` | `${LLM_GATEWAY_GATEWAY_PORT:-18081}` |
+| `backend`（Go 控制面） | `llm-gateway-backend` | `llm-gateway-backend:1.0.0`（`alpine:3.21` 运行） | `8090` | 仅内部网络 |
+| `postgres`（双库） | `llm-gateway-postgres` | `postgres:17.4-alpine` | `5432` | 仅内部网络 |
 
-所有服务都位于内部桥接网络 `closeai_net`，配置了 `healthcheck`、`restart: unless-stopped` 与 `mem_limit`，并通过 `depends_on.condition: service_healthy` 保证 `postgres` → `bifrost` / `backend` → `portal` 的就绪顺序。
+所有服务都位于内部桥接网络 `llm_gateway_net`，配置了 `healthcheck`、`restart: unless-stopped` 与 `mem_limit`，并通过 `depends_on.condition: service_healthy` 保证 `postgres` → `bifrost` / `backend` → `portal` 的就绪顺序。
 
 ---
 
@@ -32,37 +32,37 @@ cp .env.example .env
 编辑 `.env`，至少替换所有 `change-me-*` 与占位密钥。可使用以下命令生成随机值：
 
 ```bash
-openssl rand -hex 32      # CLOSEAI_MASTER_KEY、BIFROST_ENCRYPTION_KEY（64 位十六进制 = 32 字节）
-openssl rand -base64 48   # CLOSEAI_JWT_ACCESS_SECRET、CLOSEAI_JWT_REFRESH_SECRET、各管理员密码
+openssl rand -hex 32      # LLM_GATEWAY_MASTER_KEY、BIFROST_ENCRYPTION_KEY（64 位十六进制 = 32 字节）
+openssl rand -base64 48   # LLM_GATEWAY_JWT_ACCESS_SECRET、LLM_GATEWAY_JWT_REFRESH_SECRET、各管理员密码
 ```
 
 完整环境变量说明（对齐 `docs/CONTRACT.md` §4.2）：
 
 | 变量 | 必填 | 说明 |
 | :--- | :--- | :--- |
-| `POSTGRES_USER` | 是 | Postgres 超级用户（默认 `closeai`），同时作为 `closeai` 与 `bifrost` 两库所有者。 |
+| `POSTGRES_USER` | 是 | Postgres 超级用户（默认 `llm_gateway`），同时作为 `llm_gateway` 与 `bifrost` 两库所有者。 |
 | `POSTGRES_PASSWORD` | 是 | Postgres 密码；请同步更新两个 DSN 中的密码（特殊字符需 URL 编码）。 |
-| `CLOSEAI_DB_DSN` | 是 | 控制面连接 `closeai` 库的可写 DSN，主机名使用容器服务名 `postgres`。 |
-| `CLOSEAI_BIFROST_LOGS_DSN` | 是 | 控制面只读查询 `bifrost` 库日志的 DSN。 |
-| `CLOSEAI_JWT_ACCESS_SECRET` | 是 | 管理员 Access Token 签名密钥，≥ 32 字节随机串。 |
-| `CLOSEAI_JWT_REFRESH_SECRET` | 是 | Refresh Session 签名密钥，≥ 32 字节随机串。 |
-| `CLOSEAI_MASTER_KEY` | 是 | AES-256-GCM 主密钥（32 字节 hex/base64），用于加密上游 Provider API Key 与 Bifrost 节点管理员密码。 |
-| `CLOSEAI_ADMIN_USERNAME` | 是 | 首次启动时引导创建的控制面管理员用户名（默认 `admin`）。 |
-| `CLOSEAI_ADMIN_PASSWORD` | 是 | 首次启动时引导创建的控制面管理员密码。 |
+| `LLM_GATEWAY_DB_DSN` | 是 | 控制面连接 `llm_gateway` 库的可写 DSN，主机名使用容器服务名 `postgres`。 |
+| `LLM_GATEWAY_BIFROST_LOGS_DSN` | 是 | 控制面只读查询 `bifrost` 库日志的 DSN。 |
+| `LLM_GATEWAY_JWT_ACCESS_SECRET` | 是 | 管理员 Access Token 签名密钥，≥ 32 字节随机串。 |
+| `LLM_GATEWAY_JWT_REFRESH_SECRET` | 是 | Refresh Session 签名密钥，≥ 32 字节随机串。 |
+| `LLM_GATEWAY_MASTER_KEY` | 是 | AES-256-GCM 主密钥（32 字节 hex/base64），用于加密上游 Provider API Key 与 Bifrost 节点管理员密码。 |
+| `LLM_GATEWAY_ADMIN_USERNAME` | 是 | 首次启动时引导创建的控制面管理员用户名（默认 `admin`）。 |
+| `LLM_GATEWAY_ADMIN_PASSWORD` | 是 | 首次启动时引导创建的控制面管理员密码。 |
 | `BIFROST_ENCRYPTION_KEY` | 是 | Bifrost 配置 `config.json` 通过 `env.BIFROST_ENCRYPTION_KEY` 引用。 |
 | `BIFROST_ADMIN_USERNAME` | 是 | Bifrost 管理 API 管理员用户名（默认 `admin`）；控制面通过 `Bearer base64(user:pass)` 调用。 |
 | `BIFROST_ADMIN_PASSWORD` | 是 | Bifrost 管理 API 管理员密码，启动时由 Bifrost 自动 bcrypt 哈希入库。 |
-| `CLOSEAI_DEFAULT_NODE_NAME` | 否 | 首次启动自动注册的默认主节点名称（默认 `primary`）。 |
-| `CLOSEAI_DEFAULT_NODE_URL` | 否 | 默认主节点内部地址（默认 `http://bifrost:8080`）。 |
-| `CLOSEAI_WEB_PORT` | 否 | Portal 宿主机端口，默认 `18080`。 |
-| `CLOSEAI_GATEWAY_PORT` | 否 | Bifrost 宿主机端口，默认 `18081`。 |
+| `LLM_GATEWAY_DEFAULT_NODE_NAME` | 否 | 首次启动自动注册的默认主节点名称（默认 `primary`）。 |
+| `LLM_GATEWAY_DEFAULT_NODE_URL` | 否 | 默认主节点内部地址（默认 `http://bifrost:8080`）。 |
+| `LLM_GATEWAY_WEB_PORT` | 否 | Portal 宿主机端口，默认 `18080`。 |
+| `LLM_GATEWAY_GATEWAY_PORT` | 否 | Bifrost 宿主机端口，默认 `18081`。 |
 
 安全提示：
 
 - `.env` 已在 `.gitignore` 中忽略，**严禁提交真实密钥**；生产环境建议使用 Docker secrets 或外部密钥管理系统注入。
 - `POSTGRES_PASSWORD` 不要包含未 URL 编码的 `@ : / # ?` 等字符，否则需改写 DSN。
 - 宿主机默认只暴露 `portal` 与 `bifrost`；Postgres 5432、Backend 8090、Mock LLM 18091 均不绑定宿主机端口，避免与本地服务冲突。
-- 生产环境若不需要外部直连 Bifrost，可将 `bifrost.ports` 改为 `127.0.0.1:${CLOSEAI_GATEWAY_PORT:-18081}:8080` 或删除该映射，只保留 Portal 入口。
+- 生产环境若不需要外部直连 Bifrost，可将 `bifrost.ports` 改为 `127.0.0.1:${LLM_GATEWAY_GATEWAY_PORT:-18081}:8080` 或删除该映射，只保留 Portal 入口。
 
 ---
 
@@ -92,7 +92,7 @@ docker compose down
 
 PostgreSQL 首次初始化（数据卷为空）时执行 `deploy/postgres/init-databases.sql`：
 
-1. 由 `POSTGRES_DB=closeai` 创建控制面默认库 `closeai`；
+1. 由 `POSTGRES_DB=llm_gateway` 创建控制面默认库 `llm_gateway`；
 2. 脚本幂等创建 UTF8 编码的 `bifrost` 库，供 Bifrost OSS 的 `config_store` 与 `logs_store` 使用，实现控制面业务表与网关表逻辑隔离。
 
 注意：初始化脚本只在 `postgres_data` 卷首次创建时执行。若需要重新初始化，先 `docker compose down -v`（会删除全部数据，请先备份）。
@@ -112,7 +112,7 @@ Backend 默认在启动时自动执行版本化嵌入式 SQL 迁移（幂等）�
 docker compose run --rm backend -migrate-only
 ```
 
-`Dockerfile.backend` 的 `ENTRYPOINT ["/app/closeai-server"]` 支持直接追加 `-migrate-only` 参数；该命令不会启动 HTTP 服务，迁移完成后退出。若只需执行一次且不希望重启依赖，可配合 `--no-deps`（需确保 `postgres` 已就绪）。
+`Dockerfile.backend` 的 `ENTRYPOINT ["/app/llm-gateway-server"]` 支持直接追加 `-migrate-only` 参数；该命令不会启动 HTTP 服务，迁移完成后退出。若只需执行一次且不希望重启依赖，可配合 `--no-deps`（需确保 `postgres` 已就绪）。
 
 ---
 
@@ -120,20 +120,20 @@ docker compose run --rm backend -migrate-only
 
 容器内的 Nginx 面向内网提供 HTTP 80。生产环境建议在 Portal 前再叠加 TLS 终止层：
 
-1. **首选外部 TLS 代理 / 云负载均衡**（Caddy、Traefik、Nginx Ingress 或云 LB）→ 转发到 `portal:80`（或宿主机 `${CLOSEAI_WEB_PORT}`）。
+1. **首选外部 TLS 代理 / 云负载均衡**（Caddy、Traefik、Nginx Ingress 或云 LB）→ 转发到 `portal:80`（或宿主机 `${LLM_GATEWAY_WEB_PORT}`）。
    - 将 `bifrost.ports` 改为仅 `127.0.0.1` 绑定或直接不发布，统一从 `https://<domain>/v1/*`、`/anthropic/*` 进入。
    - 强制 HTTPS 与 HSTS，仅暴露 80（跳转 443）与 443。
 2. **或在 Portal Nginx 直接终止 TLS**：在 `deploy/nginx/default.conf` 中新增 443 server 块、挂载证书与私钥（只读），并将 80 重定向至 443；同时在 `Dockerfile.frontend` 中发布 443 端口。
 3. **流式推理注意事项**：反向代理必须保持 HTTP/1.1、关闭响应缓冲、将读超时提高至 ≥ 300s，并透传 `Authorization` / `x-api-key` / `x-bf-vk` 与 `X-Request-ID`。仓库内 `deploy/nginx/default.conf` 已对 `/v1/`、`/anthropic/` 按要求配置。
 4. **SSE 与长上下文**：不要在 TLS 层启用压缩或缓冲 SSE 流，避免 Claude Code / OpenCode 的流式输出被整包阻塞。
-5. **数据库与密钥**：Postgres 端口永不暴露公网；定期 `docker compose exec postgres pg_dump -U "$POSTGRES_USER" ...` 备份 `closeai` 与 `bifrost` 两库；轮换 `.env` 中密钥后重启相关服务。
+5. **数据库与密钥**：Postgres 端口永不暴露公网；定期 `docker compose exec postgres pg_dump -U "$POSTGRES_USER" ...` 备份 `llm_gateway` 与 `bifrost` 两库；轮换 `.env` 中密钥后重启相关服务。
 6. **日志与审计导出**：`/api/v1/logs/export` 已关闭 Nginx `proxy_buffering`；如前置代理支持，保持同样设置以支持大流量流式导出。
 
 ---
 
 ## 5. 多节点 Bifrost 扩容说明
 
-CloseAI 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 `gateway_nodes` 表管理与 Reconcile Worker 向所有活跃节点幂等下发 Provider、Team 与 Virtual Key 的最终生效模型并集。扩容步骤如下：
+llm-gateway 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 `gateway_nodes` 表管理与 Reconcile Worker 向所有活跃节点幂等下发 Provider、Team 与 Virtual Key 的最终生效模型并集。扩容步骤如下：
 
 1. 在 `docker-compose.override.yml` 中增加第二个节点（或复制 compose 服务定义），使用不同服务名/容器名/数据卷，例如：
 
@@ -141,7 +141,7 @@ CloseAI 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 `gat
    services:
      bifrost-2:
        image: maximhq/bifrost:v2.9.2
-       container_name: closeai-bifrost-2
+       container_name: llm-gateway-bifrost-2
        restart: unless-stopped
        depends_on:
          postgres:
@@ -155,7 +155,7 @@ CloseAI 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 `gat
          BIFROST_ADMIN_PASSWORD: ${BIFROST_ADMIN_PASSWORD}
          BIFROST_PG_HOST: postgres
          BIFROST_PG_PORT: "5432"
-         BIFROST_PG_USER: ${POSTGRES_USER:-closeai}
+         BIFROST_PG_USER: ${POSTGRES_USER:-llm_gateway}
          BIFROST_PG_PASSWORD: ${POSTGRES_PASSWORD}
          BIFROST_PG_DB: bifrost
        volumes:
@@ -171,16 +171,16 @@ CloseAI 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 `gat
          start_period: 30s
        mem_limit: "1g"
        networks:
-         - closeai_net
+         - llm_gateway_net
 
    volumes:
      bifrost_2_data:
-       name: closeai_bifrost_data_2
+       name: llm_gateway_bifrost_data_2
    ```
 
 2. 启动新节点后，在管理后台「网关节点」中新增节点：`baseUrl: http://bifrost-2:8080`，填写相同的 `BIFROST_ADMIN_USERNAME` / `BIFROST_ADMIN_PASSWORD`，非主节点请保持 `isPrimary=false`、`isActive=true`。
 3. 控制面会在后续策略变更时扇出同步到所有活跃节点；也可在节点页触发「健康检查」与「Reconcile」执行全量对账，修复离线恢复节点上的配置漂移。
-4. 若需让推理流量分摊到多台 Bifrost，可在 `deploy/nginx/default.conf` 的 `upstream closeai_bifrost` 中添加 `server bifrost-2:8080;`（或由前置负载均衡分别转发 `/v1/`、`/anthropic/`），再重载 Portal 容器。
+4. 若需让推理流量分摊到多台 Bifrost，可在 `deploy/nginx/default.conf` 的 `upstream llm_gateway_bifrost` 中添加 `server bifrost-2:8080;`（或由前置负载均衡分别转发 `/v1/`、`/anthropic/`），再重载 Portal 容器。
 5. 多节点建议：每个节点使用独立 `bifrost_data` 卷；如使用共享 `bifrost` Postgres 库，注意 Bifrost 的 `config_store` 与 `logs_store` 表结构由 Bifrost 自身维护，升级或扩容前先备份。节点间保持镜像版本一致（固定 `maximhq/bifrost:v2.9.2`，禁止使用浮动最新标签）。
 
 ---
@@ -197,13 +197,13 @@ CloseAI 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 `gat
 python scripts/e2e_smoke.py
 ```
 
-脚本会自动读取仓库根目录 `.env`（已存在的进程环境变量优先），默认访问 `http://127.0.0.1:${CLOSEAI_WEB_PORT}` 与 `http://127.0.0.1:${CLOSEAI_GATEWAY_PORT}`。可用环境变量覆盖：
+脚本会自动读取仓库根目录 `.env`（已存在的进程环境变量优先），默认访问 `http://127.0.0.1:${LLM_GATEWAY_WEB_PORT}` 与 `http://127.0.0.1:${LLM_GATEWAY_GATEWAY_PORT}`。可用环境变量覆盖：
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `CLOSEAI_BASE_URL` | `http://127.0.0.1:${CLOSEAI_WEB_PORT}` | Portal 入口地址。 |
-| `CLOSEAI_GATEWAY_URL` | `http://127.0.0.1:${CLOSEAI_GATEWAY_PORT}` | Bifrost 直连地址。 |
-| `CLOSEAI_ADMIN_USERNAME` / `CLOSEAI_ADMIN_PASSWORD` | 来自 `.env` | 管理员登录凭证。 |
+| `LLM_GATEWAY_BASE_URL` | `http://127.0.0.1:${LLM_GATEWAY_WEB_PORT}` | Portal 入口地址。 |
+| `LLM_GATEWAY_GATEWAY_URL` | `http://127.0.0.1:${LLM_GATEWAY_GATEWAY_PORT}` | Bifrost 直连地址。 |
+| `LLM_GATEWAY_ADMIN_USERNAME` / `LLM_GATEWAY_ADMIN_PASSWORD` | 来自 `.env` | 管理员登录凭证。 |
 | `E2E_HEALTH_TIMEOUT` | `60` | 健康检查等待秒数。 |
 | `E2E_SYNC_TIMEOUT` | `90` | 控制面到 Bifrost 同步生效等待秒数。 |
 
@@ -237,8 +237,8 @@ python scripts/e2e_smoke.py
   docker compose logs --tail=200 <service>
   docker compose exec <service> wget -qO- http://127.0.0.1:<port>/<health-path>
   ```
-- **400/500 端口被占用**：修改 `.env` 中 `CLOSEAI_WEB_PORT` / `CLOSEAI_GATEWAY_PORT`；确认宿主 5432/8080/8090/18091 不被本栈默认占用。
-- **`/readyz` 返回 `bifrostLogsDb` 异常**：确认 `bifrost` 数据库已由初始化脚本创建（首次启动卷为空才会执行），并核对 `CLOSEAI_BIFROST_LOGS_DSN` 指向 `.../bifrost`；若曾用旧卷启动，可 `docker compose logs postgres` 查看 `init-databases.sql` 输出。
+- **400/500 端口被占用**：修改 `.env` 中 `LLM_GATEWAY_WEB_PORT` / `LLM_GATEWAY_GATEWAY_PORT`；确认宿主 5432/8080/8090/18091 不被本栈默认占用。
+- **`/readyz` 返回 `bifrostLogsDb` 异常**：确认 `bifrost` 数据库已由初始化脚本创建（首次启动卷为空才会执行），并核对 `LLM_GATEWAY_BIFROST_LOGS_DSN` 指向 `.../bifrost`；若曾用旧卷启动，可 `docker compose logs postgres` 查看 `init-databases.sql` 输出。
 - **Bifrost 启动报 `/app/data is not writable`**：确认未把整个 `/app/data` 设为只读，并且命名卷 `bifrost_data` 已挂载；不要删除该卷挂载只保留 `config.json` 单文件挂载。
 - **Bifrost 健康检查失败**：`docker compose logs bifrost` 检查 `BIFROST_PG_*`、数据库存在性及 `config.json` 语法；`config.json` 中的 `env.*` 变量必须全部在容器环境中提供。
 - **推理返回 401/403**：
