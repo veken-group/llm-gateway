@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import an OA org-chart HTML export into CloseAI teams and users.
+"""Import an OA org-chart HTML export into llm-gateway teams and users.
 
 Pure Python standard library only.
 
@@ -43,8 +43,10 @@ MAX_DISPLAY_NAME_LEN = 150
 RETRY_BASE_DELAY = 0.25
 RETRY_MAX_DELAY = 5.0
 
-ENV_USERNAME = "CLOSEAI_ADMIN_USERNAME"
-ENV_PASSWORD = "CLOSEAI_ADMIN_PASSWORD"
+ENV_USERNAME = "LLM_GATEWAY_ADMIN_USERNAME"
+ENV_PASSWORD = "LLM_GATEWAY_ADMIN_PASSWORD"
+LEGACY_ENV_USERNAME = "CLOSEAI_ADMIN_USERNAME"
+LEGACY_ENV_PASSWORD = "CLOSEAI_ADMIN_PASSWORD"
 
 ASCII_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 GENDER_PREFIX_RE = re.compile(r"^[♀♂]\s*")
@@ -55,7 +57,7 @@ class OrgChartError(Exception):
 
 
 class ApiError(Exception):
-    """Raised for CloseAI API failures."""
+    """Raised for llm-gateway API failures."""
 
     def __init__(self, message: str, status: Optional[int] = None):
         super().__init__(message)
@@ -896,10 +898,20 @@ def read_env_file(path: Optional[str]) -> Dict[str, str]:
     return values
 
 
+def _resolve_setting(env_file: Dict[str, str], primary: str, legacy: str) -> str:
+    if os.environ.get(primary):
+        return os.environ[primary]
+    if os.environ.get(legacy):
+        return os.environ[legacy]
+    if env_file.get(primary):
+        return env_file[primary]
+    return env_file.get(legacy, "")
+
+
 def load_credentials(env_file: Optional[str]) -> Tuple[str, str]:
     file_values = read_env_file(env_file)
-    username = os.environ.get(ENV_USERNAME) or file_values.get(ENV_USERNAME, "")
-    password = os.environ.get(ENV_PASSWORD) or file_values.get(ENV_PASSWORD, "")
+    username = _resolve_setting(file_values, ENV_USERNAME, LEGACY_ENV_USERNAME)
+    password = _resolve_setting(file_values, ENV_PASSWORD, LEGACY_ENV_PASSWORD)
     return username, password
 
 
@@ -1196,10 +1208,10 @@ def execute_import(
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Import OA org-chart HTML into CloseAI teams and users (no Virtual Keys created)."
+        description="Import OA org-chart HTML into llm-gateway teams and users (no Virtual Keys created)."
     )
     parser.add_argument("--html", required=True, help="Path to the OA org-chart HTML export")
-    parser.add_argument("--api-url", default=DEFAULT_API_URL, help=f"CloseAI API base URL (default: {DEFAULT_API_URL})")
+    parser.add_argument("--api-url", default=DEFAULT_API_URL, help=f"llm-gateway API base URL (default: {DEFAULT_API_URL})")
     parser.add_argument("--env-file", default=None, help="Optional .env file with admin credentials")
     parser.add_argument("--dry-run", action="store_true", help="Parse and validate only; make zero HTTP calls")
     parser.add_argument("--team-workers", type=int, default=DEFAULT_TEAM_WORKERS, help="Team sync worker threads")
@@ -1233,7 +1245,8 @@ def cli(argv: Optional[Sequence[str]] = None) -> int:
         username, password = load_credentials(args.env_file)
         if not username or not password:
             raise OrgChartError(
-                f"Missing admin credentials: set {ENV_USERNAME}/{ENV_PASSWORD} or use --env-file"
+                f"Missing admin credentials: set {ENV_USERNAME}/{ENV_PASSWORD} "
+                f"(or legacy {LEGACY_ENV_USERNAME}/{LEGACY_ENV_PASSWORD}) or use --env-file"
             )
 
         client = ApiClient(args.api_url, args.timeout, args.retries)

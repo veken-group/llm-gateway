@@ -1,31 +1,31 @@
-name: closeai
+name: llm-gateway
 
 services:
   postgres:
     image: postgres:17.4-alpine
-    container_name: closeai-postgres
+    container_name: llm-gateway-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-closeai}
+      POSTGRES_USER: ${POSTGRES_USER:-llm_gateway}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}
-      POSTGRES_DB: closeai
+      POSTGRES_DB: ${POSTGRES_DB:-llm_gateway}
       TZ: UTC
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./deploy/postgres/init-databases.sql:/docker-entrypoint-initdb.d/10-init-databases.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d closeai"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 10s
     mem_limit: "1g"
     networks:
-      - closeai_net
+      - llm_gateway_net
 
   bifrost:
     image: maximhq/bifrost:v2.9.2
-    container_name: closeai-bifrost
+    container_name: llm-gateway-bifrost
     restart: unless-stopped
     depends_on:
       postgres:
@@ -39,7 +39,7 @@ services:
       BIFROST_ADMIN_PASSWORD: ${BIFROST_ADMIN_PASSWORD:?BIFROST_ADMIN_PASSWORD is required in .env}
       BIFROST_PG_HOST: postgres
       BIFROST_PG_PORT: "5432"
-      BIFROST_PG_USER: ${POSTGRES_USER:-closeai}
+      BIFROST_PG_USER: ${POSTGRES_USER:-llm_gateway}
       BIFROST_PG_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}
       BIFROST_PG_DB: bifrost
     volumes:
@@ -48,7 +48,7 @@ services:
       - bifrost_data:/app/data
       - ./deploy/bifrost/config.json:/app/data/config.json:ro
     ports:
-      - "${CLOSEAI_GATEWAY_PORT:-18081}:8080"
+      - "${LLM_GATEWAY_GATEWAY_PORT:-18081}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]
       interval: 10s
@@ -57,14 +57,14 @@ services:
       start_period: 30s
     mem_limit: "1g"
     networks:
-      - closeai_net
+      - llm_gateway_net
 
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
-    image: closeai-backend:1.0.0
-    container_name: closeai-backend
+    image: llm-gateway-backend:1.0.0
+    container_name: llm-gateway-backend
     restart: unless-stopped
     depends_on:
       postgres:
@@ -73,17 +73,17 @@ services:
         condition: service_healthy
     environment:
       TZ: UTC
-      CLOSEAI_DB_DSN: ${CLOSEAI_DB_DSN:?CLOSEAI_DB_DSN is required in .env}
-      CLOSEAI_BIFROST_LOGS_DSN: ${CLOSEAI_BIFROST_LOGS_DSN:?CLOSEAI_BIFROST_LOGS_DSN is required in .env}
-      CLOSEAI_JWT_ACCESS_SECRET: ${CLOSEAI_JWT_ACCESS_SECRET:?CLOSEAI_JWT_ACCESS_SECRET is required in .env}
-      CLOSEAI_JWT_REFRESH_SECRET: ${CLOSEAI_JWT_REFRESH_SECRET:?CLOSEAI_JWT_REFRESH_SECRET is required in .env}
-      CLOSEAI_MASTER_KEY: ${CLOSEAI_MASTER_KEY:?CLOSEAI_MASTER_KEY is required in .env}
-      CLOSEAI_ADMIN_USERNAME: ${CLOSEAI_ADMIN_USERNAME:-admin}
-      CLOSEAI_ADMIN_PASSWORD: ${CLOSEAI_ADMIN_PASSWORD:?CLOSEAI_ADMIN_PASSWORD is required in .env}
+      LLM_GATEWAY_DB_DSN: ${LLM_GATEWAY_DB_DSN:?LLM_GATEWAY_DB_DSN is required in .env}
+      LLM_GATEWAY_BIFROST_LOGS_DSN: ${LLM_GATEWAY_BIFROST_LOGS_DSN:?LLM_GATEWAY_BIFROST_LOGS_DSN is required in .env}
+      LLM_GATEWAY_JWT_ACCESS_SECRET: ${LLM_GATEWAY_JWT_ACCESS_SECRET:?LLM_GATEWAY_JWT_ACCESS_SECRET is required in .env}
+      LLM_GATEWAY_JWT_REFRESH_SECRET: ${LLM_GATEWAY_JWT_REFRESH_SECRET:?LLM_GATEWAY_JWT_REFRESH_SECRET is required in .env}
+      LLM_GATEWAY_MASTER_KEY: ${LLM_GATEWAY_MASTER_KEY:?LLM_GATEWAY_MASTER_KEY is required in .env}
+      LLM_GATEWAY_ADMIN_USERNAME: ${LLM_GATEWAY_ADMIN_USERNAME:-admin}
+      LLM_GATEWAY_ADMIN_PASSWORD: ${LLM_GATEWAY_ADMIN_PASSWORD:?LLM_GATEWAY_ADMIN_PASSWORD is required in .env}
       BIFROST_ADMIN_USERNAME: ${BIFROST_ADMIN_USERNAME:-admin}
       BIFROST_ADMIN_PASSWORD: ${BIFROST_ADMIN_PASSWORD:?BIFROST_ADMIN_PASSWORD is required in .env}
-      CLOSEAI_DEFAULT_NODE_NAME: ${CLOSEAI_DEFAULT_NODE_NAME:-primary}
-      CLOSEAI_DEFAULT_NODE_URL: ${CLOSEAI_DEFAULT_NODE_URL:-http://bifrost:8080}
+      LLM_GATEWAY_DEFAULT_NODE_NAME: ${LLM_GATEWAY_DEFAULT_NODE_NAME:-primary}
+      LLM_GATEWAY_DEFAULT_NODE_URL: ${LLM_GATEWAY_DEFAULT_NODE_URL:-http://bifrost:8080}
     expose:
       - "8090"
     healthcheck:
@@ -94,14 +94,14 @@ services:
       start_period: 20s
     mem_limit: "512m"
     networks:
-      - closeai_net
+      - llm_gateway_net
 
   portal:
     build:
       context: .
       dockerfile: Dockerfile.frontend
-    image: closeai-portal:1.0.0
-    container_name: closeai-portal
+    image: llm-gateway-portal:1.0.0
+    container_name: llm-gateway-portal
     restart: unless-stopped
     depends_on:
       backend:
@@ -109,7 +109,7 @@ services:
       bifrost:
         condition: service_healthy
     ports:
-      - "${CLOSEAI_WEB_PORT:-18080}:80"
+      - "${LLM_GATEWAY_WEB_PORT:-18080}:80"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 15s
@@ -118,15 +118,15 @@ services:
       start_period: 10s
     mem_limit: "256m"
     networks:
-      - closeai_net
+      - llm_gateway_net
 
 networks:
-  closeai_net:
-    name: closeai_net
+  llm_gateway_net:
+    name: llm_gateway_net
     driver: bridge
 
 volumes:
   postgres_data:
-    name: closeai_postgres_data
+    name: ${LLM_GATEWAY_POSTGRES_VOLUME:-llm_gateway_postgres_data}
   bifrost_data:
-    name: closeai_bifrost_data
+    name: ${LLM_GATEWAY_BIFROST_VOLUME:-llm_gateway_bifrost_data}
