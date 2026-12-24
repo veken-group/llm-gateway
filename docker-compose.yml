@@ -24,7 +24,10 @@ services:
       - llm_gateway_net
 
   bifrost:
-    image: maximhq/bifrost:v2.9.2
+    build:
+      context: .
+      dockerfile: Dockerfile.bifrost
+    image: llm-gateway-bifrost:2.9.2-cas
     container_name: llm-gateway-bifrost
     restart: unless-stopped
     depends_on:
@@ -42,10 +45,24 @@ services:
       BIFROST_PG_USER: ${POSTGRES_USER:-llm_gateway}
       BIFROST_PG_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}
       BIFROST_PG_DB: bifrost
+      LLM_GATEWAY_CAS_BACKEND: ${LLM_GATEWAY_CAS_BACKEND:-fs}
+      LLM_GATEWAY_CAS_DIR: ${LLM_GATEWAY_CAS_DIR:-/app/blobs}
+      LLM_GATEWAY_CAS_LRU_SIZE: ${LLM_GATEWAY_CAS_LRU_SIZE:-262144}
+      LLM_GATEWAY_CAS_TOUCH_INTERVAL_HOURS: ${LLM_GATEWAY_CAS_TOUCH_INTERVAL_HOURS:-12}
+      LLM_GATEWAY_CAS_INLINE_THRESHOLD_BYTES: ${LLM_GATEWAY_CAS_INLINE_THRESHOLD_BYTES:-4096}
+      LLM_GATEWAY_CAS_IMAGE_MIN_BYTES: ${LLM_GATEWAY_CAS_IMAGE_MIN_BYTES:-8192}
+      LLM_GATEWAY_CAS_S3_ENDPOINT: ${LLM_GATEWAY_CAS_S3_ENDPOINT:-}
+      LLM_GATEWAY_CAS_S3_BUCKET: ${LLM_GATEWAY_CAS_S3_BUCKET:-}
+      LLM_GATEWAY_CAS_S3_REGION: ${LLM_GATEWAY_CAS_S3_REGION:-us-east-1}
+      LLM_GATEWAY_CAS_S3_PREFIX: ${LLM_GATEWAY_CAS_S3_PREFIX:-log-blobs}
+      LLM_GATEWAY_CAS_S3_ACCESS_KEY: ${LLM_GATEWAY_CAS_S3_ACCESS_KEY:-}
+      LLM_GATEWAY_CAS_S3_SECRET_KEY: ${LLM_GATEWAY_CAS_S3_SECRET_KEY:-}
+      LLM_GATEWAY_CAS_S3_PATH_STYLE: ${LLM_GATEWAY_CAS_S3_PATH_STYLE:-true}
     volumes:
       # Named volume keeps APP_DIR writable (Bifrost writes config.db/logs.db
       # and needs g+rwX on /app/data); only the config file itself is read-only.
       - bifrost_data:/app/data
+      - blobs_data:/app/blobs
       - ./deploy/bifrost/config.json:/app/data/config.json:ro
     ports:
       - "${LLM_GATEWAY_GATEWAY_PORT:-18081}:8080"
@@ -85,6 +102,21 @@ services:
       LLM_GATEWAY_DEFAULT_NODE_NAME: ${LLM_GATEWAY_DEFAULT_NODE_NAME:-primary}
       LLM_GATEWAY_DEFAULT_NODE_URL: ${LLM_GATEWAY_DEFAULT_NODE_URL:-http://bifrost:8080}
       LLM_GATEWAY_LOG_BODY_RETENTION_DAYS: ${LLM_GATEWAY_LOG_BODY_RETENTION_DAYS:-14}
+      LLM_GATEWAY_CAS_BACKEND: ${LLM_GATEWAY_CAS_BACKEND:-fs}
+      LLM_GATEWAY_CAS_DIR: ${LLM_GATEWAY_CAS_DIR:-/app/blobs}
+      LLM_GATEWAY_CAS_LRU_SIZE: ${LLM_GATEWAY_CAS_LRU_SIZE:-262144}
+      LLM_GATEWAY_CAS_TOUCH_INTERVAL_HOURS: ${LLM_GATEWAY_CAS_TOUCH_INTERVAL_HOURS:-12}
+      LLM_GATEWAY_CAS_INLINE_THRESHOLD_BYTES: ${LLM_GATEWAY_CAS_INLINE_THRESHOLD_BYTES:-4096}
+      LLM_GATEWAY_CAS_IMAGE_MIN_BYTES: ${LLM_GATEWAY_CAS_IMAGE_MIN_BYTES:-8192}
+      LLM_GATEWAY_CAS_S3_ENDPOINT: ${LLM_GATEWAY_CAS_S3_ENDPOINT:-}
+      LLM_GATEWAY_CAS_S3_BUCKET: ${LLM_GATEWAY_CAS_S3_BUCKET:-}
+      LLM_GATEWAY_CAS_S3_REGION: ${LLM_GATEWAY_CAS_S3_REGION:-us-east-1}
+      LLM_GATEWAY_CAS_S3_PREFIX: ${LLM_GATEWAY_CAS_S3_PREFIX:-log-blobs}
+      LLM_GATEWAY_CAS_S3_ACCESS_KEY: ${LLM_GATEWAY_CAS_S3_ACCESS_KEY:-}
+      LLM_GATEWAY_CAS_S3_SECRET_KEY: ${LLM_GATEWAY_CAS_S3_SECRET_KEY:-}
+      LLM_GATEWAY_CAS_S3_PATH_STYLE: ${LLM_GATEWAY_CAS_S3_PATH_STYLE:-true}
+    volumes:
+      - blobs_data:/app/blobs
     expose:
       - "8090"
     healthcheck:
@@ -131,3 +163,5 @@ volumes:
     name: ${LLM_GATEWAY_POSTGRES_VOLUME:-llm_gateway_postgres_data}
   bifrost_data:
     name: ${LLM_GATEWAY_BIFROST_VOLUME:-llm_gateway_bifrost_data}
+  blobs_data:
+    name: ${LLM_GATEWAY_BLOBS_VOLUME:-llm_gateway_blobs_data}

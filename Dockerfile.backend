@@ -9,30 +9,34 @@ ENV GOEXPERIMENT=jsonv2 \
     GOWORK=off \
     GOPROXY=${GOPROXY}
 
-WORKDIR /src
-
 # Cache module downloads before copying application sources.
-COPY backend/go.mod backend/go.sum* ./
+# backend/go.mod replaces github.com/llm-gateway/logcas => ../logcas.
+COPY logcas/go.mod logcas/go.sum* /src/logcas/
+COPY backend/go.mod backend/go.sum* /src/backend/
+WORKDIR /src/backend
 RUN go mod download
 
-COPY backend/ ./
+COPY logcas/ /src/logcas/
+COPY backend/ /src/backend/
 RUN go build -trimpath -ldflags="-s -w" -o /out/llm-gateway-server ./cmd/server
 
 # --- Runtime: minimal Alpine image --------------------------------------------
 FROM alpine:3.21
 
+# Run as numeric uid 1000, gid 0 (root group) to match the Bifrost container
+# so both services share read/write/GC access on /app/blobs (see docs/CAS_STORAGE.md §6).
 RUN apk add --no-cache ca-certificates tzdata wget \
-    && addgroup -S appgroup \
-    && adduser -S -G appgroup -h /app -s /sbin/nologin appuser \
-    && mkdir -p /app \
-    && chown appuser:appgroup /app
+    && adduser -D -u 1000 -G root -h /app -s /sbin/nologin appuser \
+    && mkdir -p /app /app/blobs \
+    && chown 1000:0 /app /app/blobs \
+    && chmod 0775 /app/blobs
 
 ENV TZ=UTC
 
 WORKDIR /app
 COPY --from=builder /out/llm-gateway-server /app/llm-gateway-server
 
-USER appuser
+USER 1000:0
 
 EXPOSE 8090
 

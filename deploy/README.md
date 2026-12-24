@@ -5,7 +5,7 @@
 | 服务 | 容器名 | 镜像 | 容器端口 | 宿主机端口 |
 | :--- | :--- | :--- | :--- | :--- |
 | `portal`（Nuxt SPA + Nginx 反代） | `llm-gateway-portal` | `llm-gateway-portal:1.0.0`（`nginx:1.27-alpine` 运行） | `80` | `${LLM_GATEWAY_WEB_PORT:-18080}` |
-| `bifrost`（数据面） | `llm-gateway-bifrost` | `maximhq/bifrost:v2.9.2` | `8080` | `${LLM_GATEWAY_GATEWAY_PORT:-18081}` |
+| `bifrost`（数据面，自定义 CAS 构建） | `llm-gateway-bifrost` | `llm-gateway-bifrost:2.9.2-cas`（基于 `maximhq/bifrost:v2.9.2` 运行） | `8080` | `${LLM_GATEWAY_GATEWAY_PORT:-18081}` |
 | `backend`（Go 控制面） | `llm-gateway-backend` | `llm-gateway-backend:1.0.0`（`alpine:3.21` 运行） | `8090` | 仅内部网络 |
 | `postgres`（双库） | `llm-gateway-postgres` | `postgres:17.4-alpine` | `5432` | 仅内部网络 |
 
@@ -19,7 +19,8 @@
 - 可用内存建议 ≥ 4 GB（容器限额：Postgres 1g、Bifrost 1g、Backend 512m、Portal 256m）。
 - 磁盘 ≥ 5 GB（镜像 + Postgres/Bifrost 数据卷）。
 - 构建机可访问 Go 模块代理、npm/pnpm 源与 Docker 镜像仓库；若需离线部署，请预先 `docker build` 并 `docker save` / `docker load`。
-- 首次启动需要构建 `backend`、`portal` 两个本地镜像，仓库中需存在 `backend/` 与 `frontend/` 源码。
+- 首次启动需要构建 `bifrost`、`backend`、`portal` 三个本地镜像，仓库中需存在 `gateway/`、`logcas/`、`backend/` 与 `frontend/` 源码。
+- `bifrost` 镜像为基于官方 `maximhq/bifrost:v2.9.2` 的自定义 CAS 构建（`Dockerfile.bifrost`），需要 CGO 与 `sqlite-dev`（在构建容器内安装），构建机需可访问 Go 模块代理。
 
 ---
 
@@ -57,6 +58,14 @@ openssl rand -base64 48   # LLM_GATEWAY_JWT_ACCESS_SECRET、LLM_GATEWAY_JWT_REFR
 | `LLM_GATEWAY_WEB_PORT` | 否 | Portal 宿主机端口，默认 `18080`。 |
 | `LLM_GATEWAY_GATEWAY_PORT` | 否 | Bifrost 宿主机端口，默认 `18081`。 |
 | `LLM_GATEWAY_LOG_BODY_RETENTION_DAYS` | 否 | 日志请求/响应体列保留天数，默认 `14`；仅清理重型 prompt/response body 列，用量/成本/延迟指标永久保留；设为 `0` 关闭清理。 |
+| `LLM_GATEWAY_CAS_BACKEND` | 否 | 消息级 CAS 存储后端：`fs`（默认，本地磁盘 `/app/blobs`）、`s3`（MinIO/S3 多节点）或 `off`/`disabled`（关闭）。 |
+| `LLM_GATEWAY_CAS_DIR` | 否 | `fs` 后端根目录，默认 `/app/blobs`（由 `blobs_data` 卷或 `/data/llm-gateway/blobs` 绑定挂载提供）。 |
+| `LLM_GATEWAY_CAS_LRU_SIZE` | 否 | 每进程分片内存 LRU 容量（缓存 SHA-256 数量），默认 `262144`。 |
+| `LLM_GATEWAY_CAS_TOUCH_INTERVAL_HOURS` | 否 | 已缓存 blob 的 `mtime` 刷新最小间隔（小时），默认 `12`。 |
+| `LLM_GATEWAY_CAS_INLINE_THRESHOLD_BYTES` | 否 | 单 blob 字段小于该字节数时保留在 PostgreSQL 行内，默认 `4096`。 |
+| `LLM_GATEWAY_CAS_IMAGE_MIN_BYTES` | 否 | Base64 字符串被提取为独立二进制 blob 的最小长度，默认 `8192`。 |
+| `LLM_GATEWAY_CAS_S3_*` | 否 | 仅 `BACKEND=s3` 时使用：`ENDPOINT` / `BUCKET` / `REGION`（默认 `us-east-1`）/ `PREFIX`（默认 `log-blobs`）/ `ACCESS_KEY` / `SECRET_KEY` / `PATH_STYLE`（默认 `true`）。 |
+| `LLM_GATEWAY_BLOBS_VOLUME` | 否 | 命名卷 `blobs_data` 名称，默认 `llm_gateway_blobs_data`。 |
 
 安全提示：
 
@@ -72,6 +81,9 @@ openssl rand -base64 48   # LLM_GATEWAY_JWT_ACCESS_SECRET、LLM_GATEWAY_JWT_REFR
 ```bash
 # 构建镜像并等待所有容器 healthcheck 通过
 docker compose up -d --build --wait
+
+# 仅重建自定义 Bifrost CAS 镜像与控制面 Backend（国内构建机指定 Go 代理）
+docker compose build --build-arg GOPROXY=https://goproxy.cn,direct bifrost backend
 
 # 查看状态与健康检查
 docker compose ps
@@ -115,6 +127,16 @@ docker compose run --rm backend -migrate-only
 
 `Dockerfile.backend` 的 `ENTRYPOINT ["/app/llm-gateway-server"]` 支持直接追加 `-migrate-only` 参数；该命令不会启动 HTTP 服务，迁移完成后退出。若只需执行一次且不希望重启依赖，可配合 `--no-deps`（需确保 `postgres` 已就绪）。
 
+### 3.3.1 旧日志 CAS 回填（Legacy Backfill）
+
+已有历史 `bifrost.logs` 行仍为未压缩的原始 JSON。升级到 Scheme C 后，在业务低峰执行一次性回填，将旧行改写为 `_cas_v1` 清单并把消息/图片 blob 写入共享存储（`LLM_GATEWAY_CAS_*` 需与 `bifrost`、`backend` 一致）：
+
+```bash
+docker compose run --rm --no-deps backend -backfill-cas
+```
+
+`--no-deps` 避免重启依赖服务，前提是 `postgres` 与 `bifrost` 已就绪且 `/app/blobs`（或 S3）可写。回填幂等，可重复执行；执行前建议备份 `bifrost` 库。
+
 ### 3.4 日志与 PostgreSQL 专用数据盘（Dedicated Data Disk for Logs / PostgreSQL Storage）
 
 生产环境建议将 Postgres 与 Bifrost 数据落到独立数据盘（例如云主机挂载的 `/dev/vdb` → `/data`），避免系统盘被日志与数据库写满。默认 `docker-compose.yml` 仍使用命名卷 `postgres_data` / `bifrost_data`，无需改动；需要独立磁盘时通过 `docker-compose.override.yml` 覆盖挂载即可。
@@ -132,10 +154,13 @@ docker compose run --rm backend -migrate-only
 2. 创建数据目录并授予容器写权限：
 
    ```bash
-   mkdir -p /data/llm-gateway/postgres /data/llm-gateway/bifrost
+   mkdir -p /data/llm-gateway/postgres /data/llm-gateway/bifrost /data/llm-gateway/blobs
    # Postgres 容器以 uid 70 运行，需自行 chown 数据目录；Bifrost 需对 /app/data 可写
    chown -R 70:70 /data/llm-gateway/postgres
    chmod 0775 /data/llm-gateway/bifrost
+   # CAS blob 目录同时被 bifrost 与 backend 读写/GC（均以 1000:0 运行，见 docs/CAS_STORAGE.md §6）
+   chown 1000:0 /data/llm-gateway/blobs
+   chmod 0775 /data/llm-gateway/blobs
    ```
 
 3. 在仓库根目录创建 `docker-compose.override.yml`，把默认命名卷替换为绑定挂载：
@@ -149,7 +174,11 @@ docker compose run --rm backend -migrate-only
      bifrost:
        volumes:
          - /data/llm-gateway/bifrost:/app/data
+         - /data/llm-gateway/blobs:/app/blobs
          - ./deploy/bifrost/config.json:/app/data/config.json:ro
+     backend:
+       volumes:
+         - /data/llm-gateway/blobs:/app/blobs
    ```
 
 4. 若从已有命名卷迁移数据：先 `docker compose down`，将旧卷内容复制到新目录（如 `docker run --rm -v llm_gateway_postgres_data:/from -v /data/llm-gateway/postgres:/to alpine sh -c 'cp -av /from/. /to/'`，Bifrost 卷同理），再执行 `docker compose up -d --wait` 并确认 `docker compose ps` 全部健康。
@@ -159,6 +188,7 @@ docker compose run --rm backend -migrate-only
 - 仅清理超过 N 天的重型 prompt/response body 列（如 `messages` / `rawRequest` / 响应体），用量、成本、延迟等统计指标永久保留；
 - 设为 `0` 关闭清理，数据无限保留；调大/调小后重启 `backend` 生效；
 - 即使启用清理，仍建议为 `/data` 设置磁盘与表空间监控。
+- CAS blob 的过期回收由 `backend` 的 `PruneLogBodies` 周期性执行：清理超过保留期的行并调用 `BlobStore.SweepExpired` 删除 `mtime` 早于截止时间的 blob；`/data/llm-gateway/blobs` 需与 `bifrost`、`backend` 共享可写权限（`1000:0`，`0775`）。
 
 ---
 
@@ -186,7 +216,7 @@ llm-gateway 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 
    ```yaml
    services:
      bifrost-2:
-       image: maximhq/bifrost:v2.9.2
+       image: llm-gateway-bifrost:2.9.2-cas
        container_name: llm-gateway-bifrost-2
        restart: unless-stopped
        depends_on:
@@ -204,6 +234,15 @@ llm-gateway 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 
          BIFROST_PG_USER: ${POSTGRES_USER:-llm_gateway}
          BIFROST_PG_PASSWORD: ${POSTGRES_PASSWORD}
          BIFROST_PG_DB: bifrost
+         LLM_GATEWAY_CAS_BACKEND: ${LLM_GATEWAY_CAS_BACKEND:-s3}
+         LLM_GATEWAY_CAS_DIR: ${LLM_GATEWAY_CAS_DIR:-/app/blobs}
+         LLM_GATEWAY_CAS_S3_ENDPOINT: ${LLM_GATEWAY_CAS_S3_ENDPOINT:-}
+         LLM_GATEWAY_CAS_S3_BUCKET: ${LLM_GATEWAY_CAS_S3_BUCKET:-}
+         LLM_GATEWAY_CAS_S3_REGION: ${LLM_GATEWAY_CAS_S3_REGION:-us-east-1}
+         LLM_GATEWAY_CAS_S3_PREFIX: ${LLM_GATEWAY_CAS_S3_PREFIX:-log-blobs}
+         LLM_GATEWAY_CAS_S3_ACCESS_KEY: ${LLM_GATEWAY_CAS_S3_ACCESS_KEY:-}
+         LLM_GATEWAY_CAS_S3_SECRET_KEY: ${LLM_GATEWAY_CAS_S3_SECRET_KEY:-}
+         LLM_GATEWAY_CAS_S3_PATH_STYLE: ${LLM_GATEWAY_CAS_S3_PATH_STYLE:-true}
        volumes:
          - bifrost_2_data:/app/data
          - ./deploy/bifrost/config.json:/app/data/config.json:ro
@@ -227,7 +266,12 @@ llm-gateway 控制面将每台 Bifrost OSS 视为独立数据面节点，通过 
 2. 启动新节点后，在管理后台「网关节点」中新增节点：`baseUrl: http://bifrost-2:8080`，填写相同的 `BIFROST_ADMIN_USERNAME` / `BIFROST_ADMIN_PASSWORD`，非主节点请保持 `isPrimary=false`、`isActive=true`。
 3. 控制面会在后续策略变更时扇出同步到所有活跃节点；也可在节点页触发「健康检查」与「Reconcile」执行全量对账，修复离线恢复节点上的配置漂移。
 4. 若需让推理流量分摊到多台 Bifrost，可在 `deploy/nginx/default.conf` 的 `upstream llm_gateway_bifrost` 中添加 `server bifrost-2:8080;`（或由前置负载均衡分别转发 `/v1/`、`/anthropic/`），再重载 Portal 容器。
-5. 多节点建议：每个节点使用独立 `bifrost_data` 卷；如使用共享 `bifrost` Postgres 库，注意 Bifrost 的 `config_store` 与 `logs_store` 表结构由 Bifrost 自身维护，升级或扩容前先备份。节点间保持镜像版本一致（固定 `maximhq/bifrost:v2.9.2`，禁止使用浮动最新标签）。
+5. 多节点建议：每个节点使用独立 `bifrost_data` 卷；节点间保持镜像版本一致（固定使用自定义 `llm-gateway-bifrost:2.9.2-cas`，禁止使用浮动最新标签或回退到未带 CAS 的官方镜像）。
+6. **10,000 用户多节点扩容（S3/MinIO 共享 Blob 存储）**：单机 `LLM_GATEWAY_CAS_BACKEND=fs` 仅适用于单节点共享本地 `/app/blobs`。多节点部署时，每个节点不能依赖本地磁盘上的 blob，必须统一切换到共享对象存储：
+   - 部署 MinIO 或云 S3，创建 bucket（如 `llm-gateway-blobs`），并在 `.env` 中设置 `LLM_GATEWAY_CAS_BACKEND=s3` 及 `LLM_GATEWAY_CAS_S3_ENDPOINT` / `BUCKET` / `REGION` / `PREFIX` / `ACCESS_KEY` / `SECRET_KEY` / `PATH_STYLE`；
+   - `bifrost`（含所有 `bifrost-2` 等新增节点）与 `backend` 必须使用完全相同的 `LLM_GATEWAY_CAS_*` 配置，才能互相读取与回收 blob；
+   - 切换 `fs` → `s3` 属于存储后端变更：建议在停机窗口清空/禁用旧本地 blob 并重新执行一次 `-backfill-cas`（幂等），或保留旧 `/app/blobs` 只读供排查，切勿让部分节点仍指向本地盘；
+   - 共享 Postgres 与 S3 后，可横向扩展 Bifrost 节点数，控制面继续通过 `gateway_nodes` 与管理 API 向所有节点幂等扇出配置。
 
 ---
 

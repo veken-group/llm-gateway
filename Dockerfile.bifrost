@@ -1,0 +1,51 @@
+# --- Builder: custom Bifrost v2.9.2 CAS wrapper ------------------------------
+ARG GO_IMAGE=golang:1.27.4-alpine
+FROM ${GO_IMAGE} AS builder
+
+ARG GOPROXY=https://proxy.golang.org,direct
+
+# CGO + libsqlite3 are required for the sqlite_static build tag.
+RUN apk add --no-cache gcc musl-dev sqlite-dev binutils binutils-gold
+
+ENV CGO_ENABLED=1 \
+    GOOS=linux \
+    GOWORK=off \
+    GOPROXY=${GOPROXY}
+
+# Cache module downloads before copying application sources.
+COPY logcas/go.mod logcas/go.sum* /src/logcas/
+COPY gateway/go.mod gateway/go.sum* /src/gateway/
+WORKDIR /src/gateway
+RUN go mod download
+
+COPY logcas/ /src/logcas/
+COPY gateway/ /src/gateway/
+
+# Patch the upstream framework with the CAS logstore wrapper, then build a
+# statically linked binary compatible with the official Bifrost runtime image.
+RUN FW_DIR=$(go list -m -f '{{.Dir}}' github.com/maximhq/bifrost/framework) \
+    && go run ./cmd/patch-framework -src "$FW_DIR" -dst /tmp/bifrost-framework \
+    && go mod edit -replace github.com/maximhq/bifrost/framework=/tmp/bifrost-framework \
+    && go build \
+         -ldflags="-w -s -X main.Version=v2.9.2-cas -extldflags '-static'" \
+         -trimpath \
+         -tags "sqlite_static" \
+         -o /out/main \
+         ./cmd/bifrost-cas
+
+# --- Runtime: official Bifrost v2.9.2 image with custom binary ----------------
+ARG BIFROST_BASE_IMAGE=maximhq/bifrost:v2.9.2
+FROM ${BIFROST_BASE_IMAGE}
+
+USER root
+RUN mkdir -p /app/blobs \
+    && chown 1000:0 /app/blobs \
+    && chmod 0775 /app/blobs
+
+COPY --from=builder --chown=1000:0 /out/main /app/main
+
+USER 1000:0
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["/app/main"]
+EXPOSE 8080
