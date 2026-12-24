@@ -56,6 +56,7 @@ openssl rand -base64 48   # LLM_GATEWAY_JWT_ACCESS_SECRET、LLM_GATEWAY_JWT_REFR
 | `LLM_GATEWAY_DEFAULT_NODE_URL` | 否 | 默认主节点内部地址（默认 `http://bifrost:8080`）。 |
 | `LLM_GATEWAY_WEB_PORT` | 否 | Portal 宿主机端口，默认 `18080`。 |
 | `LLM_GATEWAY_GATEWAY_PORT` | 否 | Bifrost 宿主机端口，默认 `18081`。 |
+| `LLM_GATEWAY_LOG_BODY_RETENTION_DAYS` | 否 | 日志请求/响应体列保留天数，默认 `14`；仅清理重型 prompt/response body 列，用量/成本/延迟指标永久保留；设为 `0` 关闭清理。 |
 
 安全提示：
 
@@ -113,6 +114,51 @@ docker compose run --rm backend -migrate-only
 ```
 
 `Dockerfile.backend` 的 `ENTRYPOINT ["/app/llm-gateway-server"]` 支持直接追加 `-migrate-only` 参数；该命令不会启动 HTTP 服务，迁移完成后退出。若只需执行一次且不希望重启依赖，可配合 `--no-deps`（需确保 `postgres` 已就绪）。
+
+### 3.4 日志与 PostgreSQL 专用数据盘（Dedicated Data Disk for Logs / PostgreSQL Storage）
+
+生产环境建议将 Postgres 与 Bifrost 数据落到独立数据盘（例如云主机挂载的 `/dev/vdb` → `/data`），避免系统盘被日志与数据库写满。默认 `docker-compose.yml` 仍使用命名卷 `postgres_data` / `bifrost_data`，无需改动；需要独立磁盘时通过 `docker-compose.override.yml` 覆盖挂载即可。
+
+1. 格式化并挂载数据盘（仅首次执行，注意 `/dev/vdb` 按实际设备名替换）：
+
+   ```bash
+   mkfs.ext4 /dev/vdb
+   mkdir -p /data
+   blkid /dev/vdb    # 记录 UUID
+   echo 'UUID=<uuid> /data ext4 defaults,noatime 0 2' >> /etc/fstab
+   mount -a && df -h /data
+   ```
+
+2. 创建数据目录并授予容器写权限：
+
+   ```bash
+   mkdir -p /data/llm-gateway/postgres /data/llm-gateway/bifrost
+   # Postgres 容器以 uid 70 运行，需自行 chown 数据目录；Bifrost 需对 /app/data 可写
+   chown -R 70:70 /data/llm-gateway/postgres
+   chmod 0775 /data/llm-gateway/bifrost
+   ```
+
+3. 在仓库根目录创建 `docker-compose.override.yml`，把默认命名卷替换为绑定挂载：
+
+   ```yaml
+   services:
+     postgres:
+       volumes:
+         - /data/llm-gateway/postgres:/var/lib/postgresql/data
+         - ./deploy/postgres/init-databases.sql:/docker-entrypoint-initdb.d/10-init-databases.sql:ro
+     bifrost:
+       volumes:
+         - /data/llm-gateway/bifrost:/app/data
+         - ./deploy/bifrost/config.json:/app/data/config.json:ro
+   ```
+
+4. 若从已有命名卷迁移数据：先 `docker compose down`，将旧卷内容复制到新目录（如 `docker run --rm -v llm_gateway_postgres_data:/from -v /data/llm-gateway/postgres:/to alpine sh -c 'cp -av /from/. /to/'`，Bifrost 卷同理），再执行 `docker compose up -d --wait` 并确认 `docker compose ps` 全部健康。
+
+日志体清理由 `LLM_GATEWAY_LOG_BODY_RETENTION_DAYS` 控制（默认 `14`）：
+
+- 仅清理超过 N 天的重型 prompt/response body 列（如 `messages` / `rawRequest` / 响应体），用量、成本、延迟等统计指标永久保留；
+- 设为 `0` 关闭清理，数据无限保留；调大/调小后重启 `backend` 生效；
+- 即使启用清理，仍建议为 `/data` 设置磁盘与表空间监控。
 
 ---
 
