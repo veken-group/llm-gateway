@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -53,6 +55,10 @@ func TestSeriesGrid(t *testing.T) {
 }
 
 func TestSelfBudget(t *testing.T) {
+	// Freeze the rolling windows so the entire budget response can be compared.
+	synctest.Test(t, testSelfBudget)
+}
+func testSelfBudget(t *testing.T) {
 	db, e := gorm.Open(sqlite.Open(":memory:"))
 	if e != nil {
 		t.Fatal(e)
@@ -67,7 +73,7 @@ func TestSelfBudget(t *testing.T) {
 		}
 	}
 	const raw = "sk-bf-secret-key-for-testing"
-	logs := Logs{db, db}
+	logs := Logs{Control: db, Store: db, Writer: db}
 	now := time.Now().UTC().Truncate(time.Second)
 	anchor := now.Add(-48 * time.Hour)
 	exec("CREATE TABLE users(id integer,username text,display_name text); INSERT INTO users VALUES(1,'alice','Alice'); CREATE TABLE gateway_nodes(id integer,is_primary boolean); INSERT INTO gateway_nodes VALUES(1,false),(2,true); CREATE TABLE virtual_key_node_bindings(virtual_key_id integer,gateway_node_id integer,external_vk_id text); INSERT INTO virtual_key_node_bindings VALUES(1,1,'backup'),(1,2,'ext'),(2,2,'other'),(3,2,'revoked')")
@@ -152,6 +158,17 @@ func TestSelfBudget(t *testing.T) {
 	}
 	if sumReqs != 2 || sumToks != 1125000 || sumCost != 3. {
 		t.Fatalf("period series mismatch: %d %d %f", sumReqs, sumToks, sumCost)
+	}
+	for _, col := range strings.Fields("id input_history responses_input_history output_message responses_output tools tool_calls raw_request raw_response content_summary") {
+		exec("ALTER TABLE logs ADD COLUMN " + col + " text")
+	}
+	exec("UPDATE logs SET id=CAST(rowid AS text), raw_request='payload'")
+	before := read()
+	if n, err := logs.PruneLogBodies(t.Context(), 1); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if !reflect.DeepEqual(before, read()) {
+		t.Fatal("SelfBudget changed after pruning")
 	}
 	exec("CREATE TABLE governance_budgets(virtual_key_id text,team_id text,max_limit real,reset_duration text,last_reset datetime,current_usage real,created_at datetime)")
 	exec("INSERT INTO governance_budgets VALUES('backup',NULL,10,'1d',?,9,?),('ext',NULL,10,'1d',?,6,?)", now, now, anchor, anchor)

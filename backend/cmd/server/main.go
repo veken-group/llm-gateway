@@ -66,6 +66,17 @@ func run() error {
 		if e != nil {
 			return fmt.Errorf("invalid logs DSN")
 		}
+		if c.LogBodyRetentionDays > 0 {
+			writerConfig := cfg.Copy()
+			delete(writerConfig.RuntimeParams, "default_transaction_read_only")
+			writer := stdlib.OpenDB(*writerConfig)
+			defer writer.Close()
+			writer.SetMaxOpenConns(2)
+			logs.Writer, e = gorm.Open(postgres.New(postgres.Config{Conn: writer}), &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
+			if e != nil {
+				return e
+			}
+		}
 		cfg.RuntimeParams["default_transaction_read_only"] = "on"
 		sql := stdlib.OpenDB(*cfg)
 		defer sql.Close()
@@ -95,7 +106,7 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	stop, e := worker.Start(ctx, s, l)
+	stop, e := worker.Start(ctx, s, l, logs, c.LogBodyRetentionDays)
 	if e != nil {
 		return e
 	}

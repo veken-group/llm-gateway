@@ -5,9 +5,11 @@ import (
 	"github.com/llm-gateway/backend/internal/crypto"
 	"github.com/ronannnn/infra/security/authn/jwt"
 	"os"
+	"strconv"
 )
 
 type Config struct {
+	LogBodyRetentionDays                                          int
 	DSN, Logs, Addr, Admin, Password, Node, URL, Username, Secret string
 	Box                                                           crypto.Box
 	Access                                                        jwt.AccessConfig
@@ -26,6 +28,14 @@ func DatabaseDSN() string { return env("DB_DSN") }
 
 func Load() (Config, error) {
 	c := Config{DSN: DatabaseDSN(), Logs: env("BIFROST_LOGS_DSN"), Addr: env("HTTP_ADDR"), Admin: env("ADMIN_USERNAME"), Password: env("ADMIN_PASSWORD"), Node: env("DEFAULT_NODE_NAME"), URL: env("DEFAULT_NODE_URL"), Username: os.Getenv("BIFROST_ADMIN_USERNAME"), Secret: os.Getenv("BIFROST_ADMIN_PASSWORD")}
+	c.LogBodyRetentionDays = 14
+	if raw := env("LOG_BODY_RETENTION_DAYS"); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days < 0 {
+			return c, errors.New("LLM_GATEWAY_LOG_BODY_RETENTION_DAYS must be a non-negative integer")
+		}
+		c.LogBodyRetentionDays = days
+	}
 	if c.Addr == "" {
 		c.Addr = ":8090"
 	}
