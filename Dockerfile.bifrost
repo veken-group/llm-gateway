@@ -1,5 +1,6 @@
 # --- Builder: custom Bifrost v2.9.2 CAS wrapper ------------------------------
 ARG GO_IMAGE=golang:1.27.4-alpine
+ARG BIFROST_BASE_IMAGE=maximhq/bifrost:v2.9.2
 FROM ${GO_IMAGE} AS builder
 
 ARG GOPROXY=https://proxy.golang.org,direct
@@ -34,7 +35,6 @@ RUN FW_DIR=$(go list -m -f '{{.Dir}}' github.com/maximhq/bifrost/framework) \
          ./cmd/bifrost-cas
 
 # --- Runtime: official Bifrost v2.9.2 image with custom binary ----------------
-ARG BIFROST_BASE_IMAGE=maximhq/bifrost:v2.9.2
 FROM ${BIFROST_BASE_IMAGE}
 
 USER root
