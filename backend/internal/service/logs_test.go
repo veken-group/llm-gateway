@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"gorm.io/gorm"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,7 +31,7 @@ func TestLogs(t *testing.T) {
 		}
 	}
 	exec("CREATE TABLE virtual_key_node_bindings(external_vk_id,virtual_key_id); INSERT INTO virtual_key_node_bindings VALUES('ext',4); CREATE TABLE virtual_keys(id,alias,team_id,user_id); INSERT INTO virtual_keys VALUES(4,'alias',2,3); CREATE TABLE teams(id,name); INSERT INTO teams VALUES(2,'group'); CREATE TABLE users(id,username); INSERT INTO users VALUES(3,'alice'); CREATE TABLE gateway_nodes(id,is_active,health_status)")
-	logs := Logs{db, db}
+	logs := Logs{Control: db, Store: db, Writer: db}
 	q := url.Values{}
 	read := func(op string) M {
 		v, e := logs.Read(t.Context(), op, q, httptest.NewRecorder())
@@ -37,6 +39,9 @@ func TestLogs(t *testing.T) {
 			t.Fatal(e)
 		}
 		return v.(M)
+	}
+	if n, err := logs.PruneLogBodies(t.Context(), 14); n != 0 || err != nil {
+		t.Fatal(n, err)
 	}
 	if read("logs")["total"] != int64(0) {
 		t.Fatal("missing logs")
@@ -53,7 +58,15 @@ func TestLogs(t *testing.T) {
 		exec("ALTER TABLE logs ADD COLUMN " + col + " text")
 	}
 	exec("UPDATE logs SET input_history=?,raw_response=?,error_details=?", `[{"role":"system","content":"中文"},{"role":"user","content":"Bearer abcdefghijklm"}]`, `data: {"choices":[{"delta":{"content":"hi"}}]}`, "policy_rate_limited")
+	summary := "sk-123456789 " + strings.Repeat("测🚀", 3000)
+	exec("UPDATE logs SET content_summary=?", summary)
+	if got := read("logs")["items"].([]M)[0]["contentSummary"]; got != short("[REDACTED] "+strings.Repeat("测🚀", 3000), 300) {
+		t.Fatal(got)
+	}
 	v := read("detail/x")
+	if v["contentSummary"] != "[REDACTED] "+strings.Repeat("测🚀", 3000) || len(v["messages"].([]any)) != 1 {
+		t.Fatal("detail truncated")
+	}
 	if strings.Contains(fmt.Sprint(v), "abcdefghijklm") || v["systemBlocks"].([]M)[0]["charLength"] != 2 || v["responseMessage"].(M)["content"] != "hi" {
 		t.Fatal(v)
 	}
@@ -77,6 +90,50 @@ func TestLogs(t *testing.T) {
 		}
 	}
 
+	t.Run("retention", func(t *testing.T) {
+		now := time.Now().UTC()
+		q.Set("startTime", now.AddDate(0, 0, -20).Format(time.RFC3339))
+		q.Set("endTime", now.Format(time.RFC3339))
+		defer q.Del("startTime")
+		defer q.Del("endTime")
+		exec("ALTER TABLE logs ADD COLUMN upstream_latency real; ALTER TABLE logs ADD COLUMN overhead_latency real")
+		exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<201)
+ INSERT INTO logs SELECT CAST(i AS text),?,'up','m','error','ext','vk','team',true,20,1.5,100,40,30,130,?,'tool',
+ 'a','b','c','d','e','f','HTTP 429','g','h',18,2 FROM seq`, now.AddDate(0, 0, -15), strings.Repeat("测", 301))
+		exec("UPDATE logs SET input_history=NULL,responses_input_history=NULL,output_message=NULL,responses_output=NULL,tools=NULL,tool_calls=NULL,raw_request=NULL,raw_response=NULL WHERE id='201'")
+		snapshot := func() []any {
+			var metadata []map[string]any
+			if err := db.Table("logs").Select(light + ",upstream_latency,overhead_latency,tool_call_names,error_details").Order("id").Find(&metadata).Error; err != nil {
+				t.Fatal(err)
+			}
+			return []any{metadata, read("overview"), read("timeseries"), read("breakdown"), read("detail/x")}
+		}
+		before := snapshot()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := logs.PruneLogBodies(ctx, 14); err != context.Canceled {
+			t.Fatal(err)
+		}
+		if n, err := (Logs{Store: db}).PruneLogBodies(t.Context(), 14); n != 0 || err != nil {
+			t.Fatal(n, err)
+		}
+		for _, tc := range []struct {
+			days int
+			want int64
+		}{{0, 0}, {14, 201}, {14, 0}} {
+			if n, err := logs.PruneLogBodies(t.Context(), tc.days); n != tc.want || err != nil {
+				t.Fatal(tc, n, err)
+			}
+		}
+		if !reflect.DeepEqual(before, snapshot()) {
+			t.Fatal("metadata, analytics or recent detail changed")
+		}
+		var count int64
+		err := db.Table("logs").Where(`id <> 'x' AND input_history='' AND responses_input_history='' AND output_message='' AND responses_output='' AND tools='' AND tool_calls='' AND raw_request='' AND raw_response='' AND content_summary=?`, strings.Repeat("测", 300)).Count(&count).Error
+		if err != nil || count != 201 {
+			t.Fatal(count, err)
+		}
+	})
 	exec("CREATE TABLE providers(id integer,name text); INSERT INTO providers VALUES(1,'other'),(2,'UP')")
 	exec(`CREATE TABLE models(id integer,provider_id integer,model_key text,upstream_model text,input_price_per_1m real,cached_price_per_1m real,output_price_per_1m real,is_active boolean);
  INSERT INTO models VALUES (1,1,'m','outside',10,0,0,true),(2,2,'alias','m',5,0,0,true),(3,2,'M','Real',2,0.04,8,true),(4,1,'real','unused',30,0,0,false)`)

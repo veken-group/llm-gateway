@@ -21,7 +21,46 @@ type LogStoreReader interface {
 	Read(context.Context, string, url.Values, http.ResponseWriter) (any, error)
 	Ping(context.Context) error
 }
-type Logs struct{ Control, Store *gorm.DB }
+type Logs struct{ Control, Store, Writer *gorm.DB }
+
+// PruneLogBodies commits each batch independently to bound row locks.
+func (l Logs) PruneLogBodies(ctx context.Context, retentionDays int) (int64, error) {
+	if retentionDays <= 0 || l.Writer == nil {
+		return 0, nil
+	}
+	const batchSize = 200
+	const prune = `UPDATE logs SET
+ input_history='', responses_input_history='', output_message='', responses_output='',
+ tools='', tool_calls='', raw_request='', raw_response='',
+ content_summary=SUBSTR(COALESCE(content_summary, ''), 1, 300)
+ WHERE id IN (
+ SELECT id FROM logs WHERE timestamp < ? AND (
+ COALESCE(input_history, '') <> '' OR COALESCE(responses_input_history, '') <> '' OR
+ COALESCE(output_message, '') <> '' OR COALESCE(responses_output, '') <> '' OR
+ COALESCE(tools, '') <> '' OR COALESCE(tool_calls, '') <> '' OR
+ COALESCE(raw_request, '') <> '' OR COALESCE(raw_response, '') <> '' OR
+ LENGTH(COALESCE(content_summary, '')) > 300)
+ ORDER BY timestamp, id LIMIT ?)`
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+	var total int64
+	for range 50 {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		result := l.Writer.WithContext(ctx).Exec(prune, cutoff, batchSize)
+		if missing(result.Error) {
+			return 0, nil
+		}
+		if result.Error != nil {
+			return total, result.Error
+		}
+		total += result.RowsAffected
+		if result.RowsAffected < batchSize {
+			break
+		}
+	}
+	return total, nil
+}
 
 func (l Logs) Ping(ctx context.Context) error {
 	if l.Store == nil {
@@ -46,8 +85,8 @@ type record struct {
 }
 
 const light = "id,timestamp,provider,model,status,virtual_key_id,virtual_key_name,team_name,stream,latency,COALESCE(cost,0) AS cost,prompt_tokens,cached_read_tokens,completion_tokens,total_tokens"
-const summaryCols = light + ",content_summary,tool_call_names"
-const detailCols = summaryCols + ",input_history,responses_input_history,output_message,responses_output,tools,tool_calls,error_details,raw_request,raw_response"
+const summaryCols = light + ",SUBSTR(COALESCE(content_summary, ''), 1, 320) AS content_summary,tool_call_names"
+const detailCols = light + ",content_summary,tool_call_names,input_history,responses_input_history,output_message,responses_output,tools,tool_calls,error_details,raw_request,raw_response"
 
 func (x record) tokens() (int64, int64, int64, int64, float64) {
 	total := x.TotalTokens
@@ -358,7 +397,9 @@ func (l Logs) Read(ctx context.Context, op string, q url.Values, w http.Response
 				check(e)
 				for _, x := range all[record](db.Select(summaryCols).Order("timestamp desc,id").Offset((p - 1) * n).Limit(n)) {
 					x.Cost = resolveCost(x, prices)
-					items = append(items, x.summary(owners[x.VirtualKeyId]))
+					item := x.summary(owners[x.VirtualKeyId])
+					item["contentSummary"] = short(item["contentSummary"].(string), 300)
+					items = append(items, item)
 				}
 			}
 		}
