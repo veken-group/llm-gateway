@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"github.com/llm-gateway/logcas"
 	"math"
 	"reflect"
 	"strings"
@@ -164,6 +165,14 @@ func testSelfBudget(t *testing.T) {
 	}
 	exec("UPDATE logs SET id=CAST(rowid AS text), raw_request='payload'")
 	before := read()
+	logs.CAS, e = logcas.NewFromConfig(logcas.Config{Dir: t.TempDir(), InlineThresholdBytes: 1})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer logs.CAS.Close()
+	if stats, err := logs.BackfillCAS(t.Context(), 0); err != nil || stats.Rows == 0 || !reflect.DeepEqual(before, read()) {
+		t.Fatal("SelfBudget changed during backfill", stats, err)
+	}
 	if n, err := logs.PruneLogBodies(t.Context(), 1); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}

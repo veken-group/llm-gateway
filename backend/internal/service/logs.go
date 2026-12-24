@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/llm-gateway/backend/internal/crypto"
 	. "github.com/llm-gateway/backend/internal/domain"
+	"github.com/llm-gateway/logcas"
 	"gorm.io/gorm"
 	"net/http"
 	"net/url"
@@ -21,7 +22,10 @@ type LogStoreReader interface {
 	Read(context.Context, string, url.Values, http.ResponseWriter) (any, error)
 	Ping(context.Context) error
 }
-type Logs struct{ Control, Store, Writer *gorm.DB }
+type Logs struct {
+	Control, Store, Writer *gorm.DB
+	CAS                    *logcas.Codec
+}
 
 // PruneLogBodies commits each batch independently to bound row locks.
 func (l Logs) PruneLogBodies(ctx context.Context, retentionDays int) (int64, error) {
@@ -57,6 +61,12 @@ func (l Logs) PruneLogBodies(ctx context.Context, retentionDays int) (int64, err
 		total += result.RowsAffected
 		if result.RowsAffected < batchSize {
 			break
+		}
+	}
+	if l.CAS != nil {
+		_, _, err := l.CAS.SweepExpired(ctx, cutoff)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return total, err
 		}
 	}
 	return total, nil
@@ -417,10 +427,23 @@ func (l Logs) Read(ctx context.Context, op string, q url.Values, w http.Response
 		check(e)
 		x.Cost = resolveCost(x, prices)
 		x.Limited = limited(x)
-		return x.detail(owners[x.VirtualKeyId], q.Get("redact") != "false"), nil
+		fp, _ := x.manifestFP()
+		if l.CAS != nil {
+			for _, field := range x.payloads() {
+				*field.value, e = l.CAS.Hydrate(ctx, *field.value)
+				if e != nil {
+					return nil, e
+				}
+			}
+		}
+		v := x.detail(owners[x.VirtualKeyId], q.Get("redact") != "false")
+		if fp != "" {
+			v["messageFingerprint"] = fp
+		}
+		return v, nil
 	}
 	if op == "export" {
-		return nil, export(db, owners, prices, q, w)
+		return nil, l.export(ctx, db, owners, prices, q, w)
 	}
 	return usage(d, db, owners, prices, op, q, end.Sub(start).Minutes()), nil
 }
@@ -455,7 +478,7 @@ func scanRecords(db *gorm.DB, cols string, fn func(record) error) error {
 	}
 	return rows.Err()
 }
-func export(db *gorm.DB, owners map[string]owner, prices priceCatalog, q url.Values, w http.ResponseWriter) error {
+func (l Logs) export(ctx context.Context, db *gorm.DB, owners map[string]owner, prices priceCatalog, q url.Values, w http.ResponseWriter) error {
 	format := q.Get("format")
 	require(format == "" || format == "csv" || format == "ndjson")
 	header := strings.Fields("log_id timestamp key_id key_alias user_id team_id team_name provider model status input_tokens cached_tokens output_tokens total_tokens cost_usd latency_ms message_fingerprint")
@@ -468,7 +491,17 @@ func export(db *gorm.DB, owners map[string]owner, prices priceCatalog, q url.Val
 	}
 	e := each(db, light+",input_history,responses_input_history,raw_request", func(x record) error {
 		o := owners[x.VirtualKeyId]
-		_, fp := x.history()
+		fp, ok := x.manifestFP()
+		if !ok {
+			if l.CAS != nil && !hasHistory(x.InputHistory) && !hasHistory(x.ResponsesInputHistory) {
+				var err error
+				x.RawRequest, err = l.CAS.Hydrate(ctx, x.RawRequest)
+				if err != nil {
+					return err
+				}
+			}
+			_, fp = x.history()
+		}
 		i, c, r, t, _ := x.tokens()
 		var team, key, user any
 		if o.TeamId != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/llm-gateway/backend/internal/service"
 	"github.com/llm-gateway/backend/internal/worker"
 	"github.com/llm-gateway/backend/migrations"
+	"github.com/llm-gateway/logcas"
 	"github.com/ronannnn/infra/components/log"
 	"github.com/ronannnn/infra/http/server"
 	"gorm.io/driver/postgres"
@@ -31,9 +33,41 @@ func main() {
 }
 func run() error {
 	only := flag.Bool("migrate-only", false, "apply database migrations then exit")
+	backfill := flag.Bool("backfill-cas", false, "compact legacy log bodies then exit")
 	flag.Parse()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *backfill {
+		if *only {
+			return fmt.Errorf("choose one migration mode")
+		}
+		cfg, e := logcas.ConfigFromEnv()
+		if e != nil {
+			return e
+		}
+		if !cfg.Enabled() || config.LogsDSN() == "" {
+			return fmt.Errorf("CAS and logs DSN required")
+		}
+		cas, e := logcas.NewFromConfig(cfg)
+		if e != nil {
+			return e
+		}
+		defer cas.Close()
+		pg, e := pgx.ParseConfig(config.LogsDSN())
+		if e != nil {
+			return fmt.Errorf("invalid logs DSN")
+		}
+		writer, closeWriter, e := openWriter(pg)
+		if e != nil {
+			return e
+		}
+		defer closeWriter()
+		stats, e := (service.Logs{Writer: writer, CAS: cas}).BackfillCAS(ctx, 100)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(stats)
+	}
 	l, e := log.New(&log.Cfg{Level: "info", Format: "json", LogInConsole: true})
 	if e != nil {
 		return e
@@ -60,22 +94,24 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	logs := service.Logs{Control: d}
+	cas, e := logcas.NewFromConfig(c.CAS)
+	if e != nil {
+		return e
+	}
+	defer cas.Close()
+	logs := service.Logs{Control: d, CAS: cas}
 	if c.Logs != "" {
 		cfg, e := pgx.ParseConfig(c.Logs)
 		if e != nil {
 			return fmt.Errorf("invalid logs DSN")
 		}
 		if c.LogBodyRetentionDays > 0 {
-			writerConfig := cfg.Copy()
-			delete(writerConfig.RuntimeParams, "default_transaction_read_only")
-			writer := stdlib.OpenDB(*writerConfig)
-			defer writer.Close()
-			writer.SetMaxOpenConns(2)
-			logs.Writer, e = gorm.Open(postgres.New(postgres.Config{Conn: writer}), &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
+			var closeWriter func()
+			logs.Writer, closeWriter, e = openWriter(cfg)
 			if e != nil {
 				return e
 			}
+			defer closeWriter()
 		}
 		cfg.RuntimeParams["default_transaction_read_only"] = "on"
 		sql := stdlib.OpenDB(*cfg)
@@ -112,4 +148,18 @@ func run() error {
 	}
 	defer stop()
 	return srv.Run(ctx)
+}
+
+func openWriter(cfg *pgx.ConnConfig) (*gorm.DB, func(), error) {
+	c := cfg.Copy()
+	delete(c.RuntimeParams, "default_transaction_read_only")
+	pool := stdlib.OpenDB(*c)
+	pool.SetMaxOpenConns(2)
+	db, e := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
+	closePool := func() { _ = pool.Close() }
+	if e != nil {
+		closePool()
+		return nil, nil, e
+	}
+	return db, closePool, nil
 }
