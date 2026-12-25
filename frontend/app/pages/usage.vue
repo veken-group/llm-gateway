@@ -170,16 +170,37 @@ const throughputCategories = computed(() => [
   { key: 'errorRequests' as const, label: text('失败请求', 'Errors'), color: 'error' }
 ])
 
-const topKeyBreakdown = computed(() =>
-  (overview.value?.topKeys || []).slice(0, 6).map(r => ({ label: r.label, value: r.totalTokens, color: 'var(--ui-primary)' }))
-)
+const topKeyBreakdown = computed(() => {
+  const rows = (overview.value?.topKeys || [])
+    .filter(r => r.totalTokens > 0 || r.costUsd > 0)
+    .slice()
+    .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.costUsd - a.costUsd))
+    .slice(0, 6)
+  const totalTokens = rows.reduce((sum, r) => sum + Math.max(0, r.totalTokens), 0)
+  return rows.map(r => ({
+    key: r.key || r.label,
+    label: r.label || text('未归属', 'Unassigned'),
+    totalTokens: r.totalTokens,
+    costUsd: r.costUsd,
+    share: totalTokens > 0 ? (Math.max(0, r.totalTokens) / totalTokens) * 100 : 0,
+    color: 'var(--ui-primary)'
+  }))
+})
 
 const modelBreakdown = computed(() =>
-  (overview.value?.modelDistribution || []).slice(0, 6).map(r => ({ label: r.label, value: r.requests, color: 'var(--ui-info)' }))
+  (overview.value?.modelDistribution || [])
+    .filter(r => r.requests > 0)
+    .slice(0, 6)
+    .map(r => ({ label: r.label || text('未记录模型', 'Unknown'), value: r.requests, color: 'var(--ui-info)' }))
 )
 
 const teamBreakdown = computed(() =>
-  (overview.value?.teamDistribution || []).slice(0, 6).map(r => ({ label: teamLeafName(r.label) || r.label, value: r.totalTokens, color: 'var(--ui-success)' }))
+  (overview.value?.teamDistribution || [])
+    .filter(r => r.totalTokens > 0 || r.costUsd > 0)
+    .slice()
+    .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.costUsd - a.costUsd))
+    .slice(0, 6)
+    .map(r => ({ label: teamLeafName(r.label) || r.label || text('未归属', 'Unassigned'), value: r.totalTokens, color: 'var(--ui-success)' }))
 )
 
 // VResourceTable for Breakdown Table View
@@ -460,17 +481,46 @@ onMounted(async () => {
 
         <!-- 3-Column Distribution Breakdown Panels -->
         <div class="grid gap-5 lg:grid-cols-3">
-          <VAnalyticsPanel :title="text('TOP Virtual Keys (Tokens)', 'Top Virtual Keys (Tokens)')">
+          <VAnalyticsPanel :title="text('TOP Virtual Keys (Tokens / 金额)', 'Top Virtual Keys (Tokens & Cost)')">
             <template #actions>
               <UButton size="xs" color="neutral" variant="ghost" :label="text('查看明细表', 'Table')" @click="groupBy = 'key'; activeView = 'breakdown'" />
             </template>
             <div class="px-5 pt-2 pb-5 sm:px-6">
-              <VBreakdownList
-                v-if="topKeyBreakdown.length"
-                :items="topKeyBreakdown"
-                :format="formatTokens"
-                :label="text('TOP Key 消耗', 'Top keys')"
-              />
+              <div v-if="topKeyBreakdown.length" class="space-y-3.5">
+                <div class="flex items-center justify-between gap-3 border-b border-default pb-2 text-[11px] font-medium text-muted">
+                  <span>Virtual Key</span>
+                  <div class="flex shrink-0 items-center gap-3 tabular-nums">
+                    <span class="w-16 text-end">Tokens</span>
+                    <span class="w-20 text-end">{{ text('金额', 'Cost') }}</span>
+                    <span class="w-10 text-end">{{ text('占比', 'Share') }}</span>
+                  </div>
+                </div>
+                <ul :aria-label="text('TOP Key 消耗', 'Top keys')" class="space-y-4">
+                  <li v-for="item in topKeyBreakdown" :key="item.key">
+                    <div class="mb-2 flex items-center justify-between gap-3 text-xs">
+                      <span class="flex min-w-0 items-center gap-2 text-default">
+                        <span class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: item.color }" />
+                        <span class="truncate">{{ item.label }}</span>
+                      </span>
+                      <span class="flex shrink-0 items-center gap-3 tabular-nums">
+                        <span class="w-16 text-end font-medium text-highlighted">{{ formatTokens(item.totalTokens) }}</span>
+                        <span class="w-20 text-end font-mono font-medium text-highlighted">{{ formatUsd(item.costUsd) }}</span>
+                        <span class="w-10 text-end text-muted">{{ item.share.toFixed(1) }}%</span>
+                      </span>
+                    </div>
+                    <div
+                      class="h-1 overflow-hidden rounded-full bg-elevated"
+                      role="meter"
+                      :aria-label="item.label"
+                      :aria-valuenow="item.share"
+                      :aria-valuemin="0"
+                      :aria-valuemax="100"
+                    >
+                      <div class="h-full rounded-full" :style="{ width: `${item.share}%`, backgroundColor: item.color }" />
+                    </div>
+                  </li>
+                </ul>
+              </div>
               <p v-else class="py-8 text-center text-xs text-muted">{{ text('暂无数据', 'No data') }}</p>
             </div>
           </VAnalyticsPanel>
